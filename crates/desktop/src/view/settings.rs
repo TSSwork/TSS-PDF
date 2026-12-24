@@ -7,6 +7,9 @@ use gpui::{
 use tss_checks::MalwareScanner;
 use tss_checks::definitions::import_clamav_definition;
 use tss_core::DocumentFormat;
+use tss_engines::QpdfEngine;
+use tss_engines::ocr::TesseractAdapter;
+use tss_engines::office::LibreOfficeAdapter;
 use tss_i18n::{Language, TextKey, t};
 use tss_settings::{ListDensity, SettingsCategory, TextSize, ThemeMode, search_settings};
 use tss_ui::AppScreen;
@@ -574,6 +577,13 @@ impl TssDesktopApp {
                     );
             }
             SettingsCategory::AboutUpdates => {
+                let qpdf_ok = QpdfEngine::system_default().is_available();
+                let tess_ok = TesseractAdapter::system_default().is_available();
+                let lo_ok = LibreOfficeAdapter::system_default().is_available();
+                let clam_ok = self.scanner().has_usable_definitions();
+                let packs: Vec<String> =
+                    self.pack_manager().installed_packs().into_iter().collect();
+
                 content = content
                     .child(
                         div()
@@ -585,6 +595,35 @@ impl TssDesktopApp {
                         std::env::consts::OS,
                         std::env::consts::ARCH
                     ))
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Offline Engines Status"))
+                            .child(format!(
+                                "PDF Engine: {} (pure-rust lopdf always available)",
+                                if qpdf_ok { "qpdf + lopdf" } else { "lopdf" }
+                            ))
+                            .child(format!(
+                                "ClamAV Definitions: {}",
+                                if clam_ok { "Ready" } else { "Missing" }
+                            ))
+                            .child(format!(
+                                "Tesseract OCR: {} · Installed packs: {:?}",
+                                if tess_ok { "Available" } else { "Not installed" },
+                                packs
+                            ))
+                            .child(format!(
+                                "LibreOffice (Office → PDF): {}",
+                                if lo_ok { "Available" } else { "Not installed" }
+                            )),
+                    )
                     .child(
                         "Offline updates: Download the verified release kit on an internet-connected computer, verify its signature and SHA-256 checksum, transfer via approved USB media, quit TSS PDF, and replace/install. User catalog, tags, preferences, ClamAV definitions, and OCR packs are preserved.",
                     );

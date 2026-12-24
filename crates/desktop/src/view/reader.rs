@@ -233,6 +233,29 @@ impl TssDesktopApp {
                                         cx.notify();
                                     }))
                                     .child(t(lang, TextKey::Print)),
+                            )
+                            .child(
+                                div()
+                                    .id("reader-print-all")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        if let Some(r) = app.reader.as_ref()
+                                            && let Ok(plan) = r.plan_print(PrintScope::AllPages)
+                                        {
+                                            app.status_message = Some(format!(
+                                                "Print all pages prepared: {} ({} pages)",
+                                                plan.source_name,
+                                                plan.pages.len()
+                                            ));
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(t(lang, TextKey::PrintAllPages)),
                             ),
                     ),
             )

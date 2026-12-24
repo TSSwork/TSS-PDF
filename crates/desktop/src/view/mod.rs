@@ -182,10 +182,15 @@ impl TssDesktopApp {
     pub(crate) fn clamav_db_dir(&self) -> PathBuf {
         let user_db = self.data_dir.join("clamav");
         if ClamScanAdapter::with_database_dir(user_db.clone()).has_usable_definitions() {
-            user_db
-        } else {
-            PathBuf::from("/var/lib/clamav")
+            return user_db;
         }
+        if let Ok(env_db) = std::env::var("TSS_PDF_CLAMAV_DB") {
+            let p = PathBuf::from(env_db);
+            if ClamScanAdapter::with_database_dir(p.clone()).has_usable_definitions() {
+                return p;
+            }
+        }
+        PathBuf::from("/var/lib/clamav")
     }
 
     pub(crate) fn scanner(&self) -> ClamScanAdapter {
@@ -193,8 +198,21 @@ impl TssDesktopApp {
     }
 
     pub(crate) fn pack_manager(&self) -> OcrLanguagePackManager {
-        OcrLanguagePackManager::new(self.data_dir.join("tessdata"))
-            .expect("failed to init tessdata dir")
+        let user_dir = self.data_dir.join("tessdata");
+        if let Ok(mgr) = OcrLanguagePackManager::new(user_dir.clone())
+            && !mgr.installed_packs().is_empty()
+        {
+            return mgr;
+        }
+        if let Ok(env_dir) = std::env::var("TSS_PDF_TESSDATA_DIR") {
+            let p = PathBuf::from(env_dir);
+            if p.is_dir()
+                && let Ok(mgr) = OcrLanguagePackManager::new(p)
+            {
+                return mgr;
+            }
+        }
+        OcrLanguagePackManager::new(user_dir).expect("failed to init tessdata dir")
     }
 
     pub(crate) fn save_settings(&self) {
@@ -1235,8 +1253,11 @@ impl TssDesktopApp {
                         .flex_col()
                         .gap_2()
                         .cursor_pointer()
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_click(cx.listener(move |app, event: &gpui::ClickEvent, _, cx| {
                             app.controller.library.active_row = Some(path.clone());
+                            if event.click_count() >= 2 {
+                                app.open_in_reader(&path, None);
+                            }
                             cx.notify();
                         }))
                         .child(
@@ -1290,8 +1311,11 @@ impl TssDesktopApp {
                         .border_1()
                         .border_color(if is_active { p.accent } else { p.border })
                         .cursor_pointer()
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_click(cx.listener(move |app, event: &gpui::ClickEvent, _, cx| {
                             app.controller.library.active_row = Some(path.clone());
+                            if event.click_count() >= 2 {
+                                app.open_in_reader(&path, None);
+                            }
                             cx.notify();
                         }))
                         .child(
@@ -1743,10 +1767,18 @@ impl Render for TssDesktopApp {
             AppScreen::Settings(cat) => self.render_settings(cat, palette, cx).into_any_element(),
         };
 
-        div()
+        let root = div()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .child(content)
+            .child(content);
+
+        match self.controller.settings.appearance.text_size {
+            tss_settings::TextSize::FollowSystem | tss_settings::TextSize::Standard => {
+                root.text_sm()
+            }
+            tss_settings::TextSize::Larger => root.text_base(),
+            tss_settings::TextSize::ExtraLarge => root.text_lg(),
+        }
     }
 }
