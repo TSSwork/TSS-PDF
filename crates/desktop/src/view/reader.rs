@@ -1,8 +1,9 @@
 use super::TssDesktopApp;
+use super::context_menu::ContextMenuTarget;
 use crate::theme::Palette;
 use gpui::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px,
+    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
 use tss_i18n::{TextKey, t};
 use tss_ui::{AppScreen, OptimizeMode};
@@ -283,6 +284,16 @@ impl TssDesktopApp {
                             .flex()
                             .items_start()
                             .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                                    app.open_context_menu(
+                                        event.position,
+                                        ContextMenuTarget::ReaderPage,
+                                        cx,
+                                    );
+                                }),
+                            )
                             .child(if let Some(png) = self.reader_preview_png.clone() {
                                 let scaled_w = px(600.0 * (zoom as f32 / 100.0));
                                 img(png)

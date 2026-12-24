@@ -1,3 +1,4 @@
+mod context_menu;
 mod convert;
 mod optimize;
 mod organize;
@@ -6,11 +7,12 @@ mod reader;
 mod settings;
 
 use crate::theme::Palette;
+use context_menu::{ContextMenuState, ContextMenuTarget};
 use directories::ProjectDirs;
 use gpui::{
-    Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    rgb,
+    Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -114,6 +116,8 @@ pub struct TssDesktopApp {
     // Phone Receive state
     pub(crate) phone_session: Option<PhoneReceiveSession>,
     pub(crate) phone_status: Option<String>,
+    // Context menu state
+    pub(crate) context_menu: Option<ContextMenuState>,
 }
 
 impl TssDesktopApp {
@@ -195,6 +199,7 @@ impl TssDesktopApp {
             convert_prepared_file: None,
             phone_session: None,
             phone_status: None,
+            context_menu: None,
         };
         app.refresh_engine_status_async(cx);
         app
@@ -429,6 +434,11 @@ impl TssDesktopApp {
     ) {
         let key = event.keystroke.key.as_str();
         let ch = event.keystroke.key_char.as_deref();
+
+        if key == "escape" && self.context_menu.is_some() {
+            self.close_context_menu(cx);
+            return;
+        }
 
         match self.controller.screen {
             AppScreen::Library => {
@@ -1210,6 +1220,7 @@ impl TssDesktopApp {
                     )
                     .children(self.sources.iter().enumerate().map(|(i, src)| {
                         let root = src.root_path.clone();
+                        let root_ctx = src.root_path.clone();
                         let root_rescan = src.root_path.clone();
                         let root_remove = src.root_path.clone();
                         let label = file_label(&src.root_path);
@@ -1221,6 +1232,16 @@ impl TssDesktopApp {
                             .px_2()
                             .py_1()
                             .rounded_sm()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                                    app.open_context_menu(
+                                        event.position,
+                                        ContextMenuTarget::Location(root_ctx.clone()),
+                                        cx,
+                                    );
+                                }),
+                            )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("src-{i}")))
@@ -1538,6 +1559,7 @@ impl TssDesktopApp {
                 .gap_3()
                 .children(docs.iter().enumerate().map(|(i, doc)| {
                     let path = doc.path.clone();
+                    let path_ctx = doc.path.clone();
                     let is_active = self.controller.library.active_row.as_ref() == Some(&doc.path);
                     let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
                     div()
@@ -1563,6 +1585,17 @@ impl TssDesktopApp {
                             }
                             cx.notify();
                         }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                                app.controller.library.active_row = Some(path_ctx.clone());
+                                app.open_context_menu(
+                                    event.position,
+                                    ContextMenuTarget::Document(path_ctx.clone()),
+                                    cx,
+                                );
+                            }),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -1593,6 +1626,7 @@ impl TssDesktopApp {
                 .gap_1()
                 .children(docs.iter().enumerate().map(|(i, doc)| {
                     let path = doc.path.clone();
+                    let path_ctx = doc.path.clone();
                     let path_chk = doc.path.clone();
                     let is_active = self.controller.library.active_row.as_ref() == Some(&doc.path);
                     let is_checked = self.controller.library.checked_files.contains(&doc.path);
@@ -1621,6 +1655,17 @@ impl TssDesktopApp {
                             }
                             cx.notify();
                         }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                                app.controller.library.active_row = Some(path_ctx.clone());
+                                app.open_context_menu(
+                                    event.position,
+                                    ContextMenuTarget::Document(path_ctx.clone()),
+                                    cx,
+                                );
+                            }),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -2112,10 +2157,12 @@ impl Render for TssDesktopApp {
         };
 
         let root = div()
+            .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .child(content);
+            .child(content)
+            .children(self.render_context_menu(window, palette, cx));
 
         match self.controller.settings.appearance.text_size {
             tss_settings::TextSize::FollowSystem | tss_settings::TextSize::Standard => {
