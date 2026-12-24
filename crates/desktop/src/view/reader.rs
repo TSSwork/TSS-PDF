@@ -122,7 +122,7 @@ impl TssDesktopApp {
                                                 (app.reader_find_index + 1) % m.len();
                                             let target_page = m[app.reader_find_index].page;
                                             r.go_to_page(target_page);
-                                            app.refresh_reader_preview();
+                                            app.refresh_reader_preview(cx);
                                         }
                                         cx.notify();
                                     }))
@@ -148,7 +148,7 @@ impl TssDesktopApp {
                                             let z = r.zoom_percent.saturating_sub(25);
                                             r.set_zoom(z);
                                         }
-                                        app.refresh_reader_preview();
+                                        app.refresh_reader_preview(cx);
                                         cx.notify();
                                     }))
                                     .child("−"),
@@ -168,7 +168,7 @@ impl TssDesktopApp {
                                             let z = r.zoom_percent.saturating_add(25);
                                             r.set_zoom(z);
                                         }
-                                        app.refresh_reader_preview();
+                                        app.refresh_reader_preview(cx);
                                         cx.notify();
                                     }))
                                     .child("+"),
@@ -187,7 +187,7 @@ impl TssDesktopApp {
                                             let prev = r.current_page.saturating_sub(1).max(1);
                                             r.go_to_page(prev);
                                         }
-                                        app.refresh_reader_preview();
+                                        app.refresh_reader_preview(cx);
                                         cx.notify();
                                     }))
                                     .child("‹"),
@@ -207,7 +207,7 @@ impl TssDesktopApp {
                                             let next = (r.current_page + 1).min(r.page_count);
                                             r.go_to_page(next);
                                         }
-                                        app.refresh_reader_preview();
+                                        app.refresh_reader_preview(cx);
                                         cx.notify();
                                     }))
                                     .child("›"),

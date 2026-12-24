@@ -4,12 +4,8 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use tss_checks::MalwareScanner;
 use tss_checks::definitions::import_clamav_definition;
 use tss_core::DocumentFormat;
-use tss_engines::QpdfEngine;
-use tss_engines::ocr::TesseractAdapter;
-use tss_engines::office::LibreOfficeAdapter;
 use tss_i18n::{Language, TextKey, t};
 use tss_settings::{ListDensity, SettingsCategory, TextSize, ThemeMode, search_settings};
 use tss_ui::AppScreen;
@@ -421,8 +417,7 @@ impl TssDesktopApp {
                     ));
             }
             SettingsCategory::DocumentChecks => {
-                let cfg = self.scanner().config_identity();
-                let ready = self.scanner().has_usable_definitions();
+                let ready = self.cached_engines.clamav_ready;
                 let user_db = self.data_dir.join("clamav");
                 content = content
                     .child(
@@ -437,8 +432,8 @@ impl TssDesktopApp {
                         } else {
                             "Definitions missing"
                         },
-                        cfg.engine_version,
-                        cfg.definitions_version
+                        self.cached_engines.clamav_engine_version,
+                        self.cached_engines.clamav_defs_version
                     ))
                     .child(
                         div()
@@ -470,6 +465,7 @@ impl TssDesktopApp {
                                                         "Imported ClamAV definitions: {}",
                                                         res.header_summary
                                                     ));
+                                                    app.refresh_engine_status_async(cx);
                                                 }
                                                 Err(e) => {
                                                     app.status_message = Some(format!(
@@ -493,7 +489,7 @@ impl TssDesktopApp {
                     );
             }
             SettingsCategory::OcrLanguages => {
-                let installed = self.pack_manager().installed_packs();
+                let installed = &self.cached_engines.installed_ocr_packs;
                 content = content
                     .child(
                         div()
@@ -502,7 +498,7 @@ impl TssDesktopApp {
                     )
                     .children(["eng", "sin", "tam"].iter().enumerate().map(|(i, code)| {
                         let code_owned = (*code).to_string();
-                        let is_installed = installed.contains(*code);
+                        let is_installed = installed.iter().any(|p| p == code);
                         div()
                             .px_3()
                             .py_2()
@@ -553,6 +549,7 @@ impl TssDesktopApp {
                                                             app.status_message = Some(format!(
                                                                 "Installed {lang_code} OCR pack."
                                                             ));
+                                                            app.refresh_engine_status_async(cx);
                                                         }
                                                         Err(e) => {
                                                             app.status_message = Some(format!(
@@ -577,12 +574,11 @@ impl TssDesktopApp {
                     );
             }
             SettingsCategory::AboutUpdates => {
-                let qpdf_ok = QpdfEngine::system_default().is_available();
-                let tess_ok = TesseractAdapter::system_default().is_available();
-                let lo_ok = LibreOfficeAdapter::system_default().is_available();
-                let clam_ok = self.scanner().has_usable_definitions();
-                let packs: Vec<String> =
-                    self.pack_manager().installed_packs().into_iter().collect();
+                let qpdf_ok = self.cached_engines.qpdf_available;
+                let tess_ok = self.cached_engines.tesseract_available;
+                let lo_ok = self.cached_engines.libreoffice_available;
+                let clam_ok = self.cached_engines.clamav_ready;
+                let packs = &self.cached_engines.installed_ocr_packs;
 
                 content = content
                     .child(

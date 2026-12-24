@@ -30,7 +30,7 @@ impl TssDesktopApp {
                     app.optimize_result_summary = None;
                     app.ocr_session = None;
                     app.ocr_selected_page = 1;
-                    app.refresh_ocr_preview();
+                    app.refresh_ocr_preview(cx);
                     cx.notify();
                 });
             }
@@ -128,7 +128,7 @@ impl TssDesktopApp {
         self.reload_catalog_state();
     }
 
-    fn execute_ocr(&mut self) {
+    fn execute_ocr(&mut self, cx: &mut Context<Self>) {
         let Some(src) = self.optimize_source.clone() else {
             self.optimize_result_summary = Some("Choose a PDF first.".to_string());
             return;
@@ -180,7 +180,7 @@ impl TssDesktopApp {
         }
         self.ocr_selected_page = 1;
         self.ocr_session = Some(session);
-        self.refresh_ocr_preview();
+        self.refresh_ocr_preview(cx);
     }
 
     fn prompt_save_ocr_pdf(&mut self, cx: &mut Context<Self>) {
@@ -420,7 +420,7 @@ impl TssDesktopApp {
                     .into_any_element()
             }
             OptimizeMode::Ocr => {
-                let installed = self.pack_manager().installed_packs();
+                let installed = &self.cached_engines.installed_ocr_packs;
                 let recognized_text = self
                     .ocr_session
                     .as_ref()
@@ -528,7 +528,7 @@ impl TssDesktopApp {
                                         |(i, code)| {
                                             let code_str = (*code).to_string();
                                             let sel = self.ocr_languages.contains(*code);
-                                            let inst = installed.contains(*code);
+                                            let inst = installed.iter().any(|p| p == code);
                                             div()
                                                 .id(SharedString::from(format!("ocr-lang-{i}")))
                                                 .px_3()
@@ -615,7 +615,7 @@ impl TssDesktopApp {
                                             .on_click(cx.listener(|app, _, _, cx| {
                                                 app.ocr_selected_page =
                                                     app.ocr_selected_page.saturating_sub(1).max(1);
-                                                app.refresh_ocr_preview();
+                                                app.refresh_ocr_preview(cx);
                                                 cx.notify();
                                             }))
                                             .child("‹ Prev page"),
@@ -638,7 +638,7 @@ impl TssDesktopApp {
                                                     .max(1);
                                                 app.ocr_selected_page =
                                                     (app.ocr_selected_page + 1).min(max_p);
-                                                app.refresh_ocr_preview();
+                                                app.refresh_ocr_preview(cx);
                                                 cx.notify();
                                             }))
                                             .child("Next page ›"),
@@ -653,7 +653,7 @@ impl TssDesktopApp {
                                             .text_color(p.accent_text)
                                             .cursor_pointer()
                                             .on_click(cx.listener(|app, _, _, cx| {
-                                                app.execute_ocr();
+                                                app.execute_ocr(cx);
                                                 cx.notify();
                                             }))
                                             .child(t(lang, TextKey::RunOcr)),

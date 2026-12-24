@@ -38,6 +38,17 @@ pub(crate) const SIX_TAGS: [(&str, u32); 6] = [
     ("Archive", 0x6e7781),
 ];
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CachedEngineStatus {
+    pub qpdf_available: bool,
+    pub tesseract_available: bool,
+    pub libreoffice_available: bool,
+    pub clamav_ready: bool,
+    pub clamav_engine_version: String,
+    pub clamav_defs_version: String,
+    pub installed_ocr_packs: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SortColumn {
     Name,
@@ -64,6 +75,8 @@ pub struct TssDesktopApp {
     pub(crate) sort_column: SortColumn,
     pub(crate) sort_ascending: bool,
     pub(crate) view_mode: LibraryViewMode,
+    pub(crate) is_busy: bool,
+    pub(crate) cached_engines: CachedEngineStatus,
     pub(crate) status_message: Option<String>,
     pub(crate) pending_confirmation: Option<(PathBuf, String, ActionKind)>,
     pub(crate) reader: Option<ReaderSession>,
@@ -126,7 +139,7 @@ impl TssDesktopApp {
         controller.discovery_options.enabled_formats = settings.discovered_formats;
         controller.documents = documents;
 
-        Self {
+        let mut app = Self {
             focus_handle,
             data_dir,
             controller,
@@ -145,6 +158,8 @@ impl TssDesktopApp {
             sort_column: SortColumn::Name,
             sort_ascending: true,
             view_mode,
+            is_busy: false,
+            cached_engines: CachedEngineStatus::default(),
             status_message: None,
             pending_confirmation: None,
             reader: None,
@@ -176,7 +191,49 @@ impl TssDesktopApp {
             convert_prepared_file: None,
             phone_session: None,
             phone_status: None,
-        }
+        };
+        app.refresh_engine_status_async(cx);
+        app
+    }
+
+    pub(crate) fn refresh_engine_status_async(&mut self, cx: &mut Context<Self>) {
+        let db_dir = self.clamav_db_dir();
+        let data_dir = self.data_dir.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let status = bg
+                .spawn(async move {
+                    use tss_checks::MalwareScanner;
+                    let scanner = ClamScanAdapter::with_database_dir(db_dir);
+                    let cfg = scanner.config_identity();
+                    let clamav_ready = scanner.has_usable_definitions();
+                    let qpdf_available = QpdfEngine::system_default().is_available();
+                    let tesseract_available =
+                        tss_engines::ocr::TesseractAdapter::system_default().is_available();
+                    let libreoffice_available =
+                        tss_engines::office::LibreOfficeAdapter::system_default().is_available();
+                    let mut packs: Vec<String> =
+                        OcrLanguagePackManager::new(data_dir.join("tessdata"))
+                            .map(|m| m.installed_packs().into_iter().collect())
+                            .unwrap_or_default();
+                    packs.sort();
+                    CachedEngineStatus {
+                        qpdf_available,
+                        tesseract_available,
+                        libreoffice_available,
+                        clamav_ready,
+                        clamav_engine_version: cfg.engine_version,
+                        clamav_defs_version: cfg.definitions_version,
+                        installed_ocr_packs: packs,
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.cached_engines = status;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn clamav_db_dir(&self) -> PathBuf {
@@ -277,49 +334,87 @@ impl TssDesktopApp {
         docs
     }
 
-    pub(crate) fn refresh_reader_preview(&mut self) {
-        self.reader_preview_png = None;
+    pub(crate) fn refresh_reader_preview(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.reader.as_ref() else {
+            self.reader_preview_png = None;
             return;
         };
         if r.format != DocumentFormat::Pdf {
-            if r.format == DocumentFormat::Jpeg {
-                self.reader_preview_png = Some(r.readable_path.clone());
-            }
+            self.reader_preview_png = if r.format == DocumentFormat::Jpeg {
+                Some(r.readable_path.clone())
+            } else {
+                None
+            };
             return;
         }
         if self.reader_preview_dir.is_none() {
             self.reader_preview_dir = self.temp_store.create_job_dir("reader-png").ok();
         }
-        if let Some(dir) = self.reader_preview_dir.as_ref() {
-            let dpi = ((r.zoom_percent as u32) * 144 / 100).clamp(72, 240);
-            if let Ok(Some(png)) =
-                render_pdf_page_png(&r.readable_path, r.current_page, dpi, &dir.path)
-            {
-                self.reader_preview_png = Some(png);
-            }
-        }
+        let Some(dir_path) = self.reader_preview_dir.as_ref().map(|d| d.path.clone()) else {
+            return;
+        };
+        let pdf_path = r.readable_path.clone();
+        let page = r.current_page;
+        let dpi = ((r.zoom_percent as u32) * 144 / 100).clamp(72, 240);
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let png = bg
+                .spawn(async move {
+                    render_pdf_page_png(&pdf_path, page, dpi, &dir_path)
+                        .ok()
+                        .flatten()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app
+                    .reader
+                    .as_ref()
+                    .is_some_and(|cur| cur.current_page == page)
+                {
+                    app.reader_preview_png = png;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
-    pub(crate) fn refresh_ocr_preview(&mut self) {
-        self.ocr_preview_png = None;
+    pub(crate) fn refresh_ocr_preview(&mut self, cx: &mut Context<Self>) {
         let pdf_path = self
             .ocr_session
             .as_ref()
             .map(|s| s.snapshot_path.clone())
             .or_else(|| self.optimize_source.clone());
         let Some(pdf_path) = pdf_path else {
+            self.ocr_preview_png = None;
             return;
         };
         if self.ocr_preview_dir.is_none() {
             self.ocr_preview_dir = self.temp_store.create_job_dir("ocr-png").ok();
         }
-        if let Some(dir) = self.ocr_preview_dir.as_ref()
-            && let Ok(Some(png)) =
-                render_pdf_page_png(&pdf_path, self.ocr_selected_page, 144, &dir.path)
-        {
-            self.ocr_preview_png = Some(png);
-        }
+        let Some(dir_path) = self.ocr_preview_dir.as_ref().map(|d| d.path.clone()) else {
+            return;
+        };
+        let page = self.ocr_selected_page;
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let png = bg
+                .spawn(async move {
+                    render_pdf_page_png(&pdf_path, page, 144, &dir_path)
+                        .ok()
+                        .flatten()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.ocr_selected_page == page {
+                    app.ocr_preview_png = png;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn handle_key_down(
@@ -385,8 +480,7 @@ impl TssDesktopApp {
                     }
                     "space" | "enter" => {
                         if let Some(path) = self.controller.library.active_row.clone() {
-                            self.open_in_reader(&path, None);
-                            cx.notify();
+                            self.open_in_reader(&path, None, cx);
                         }
                     }
                     "/" => {
@@ -420,7 +514,7 @@ impl TssDesktopApp {
                         let next = (r.current_page + 1).min(r.page_count);
                         r.go_to_page(next);
                     }
-                    self.refresh_reader_preview();
+                    self.refresh_reader_preview(cx);
                     cx.notify();
                 }
                 "left" => {
@@ -428,7 +522,7 @@ impl TssDesktopApp {
                         let prev = r.current_page.saturating_sub(1).max(1);
                         r.go_to_page(prev);
                     }
-                    self.refresh_reader_preview();
+                    self.refresh_reader_preview(cx);
                     cx.notify();
                 }
                 _ => {
@@ -465,32 +559,66 @@ impl TssDesktopApp {
         }
     }
 
-    pub(crate) fn batch_check_targets(&mut self, targets: Vec<PathBuf>) {
+    pub(crate) fn batch_check_targets(&mut self, targets: Vec<PathBuf>, cx: &mut Context<Self>) {
         if targets.is_empty() {
             self.status_message = Some("No files selected for malware check.".to_string());
             return;
         }
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let mut clean = 0usize;
-        let mut incomplete = 0usize;
-        let mut threats = 0usize;
-        for path in &targets {
-            match checker.check_for_action(Some(&mut self.catalog), path, ActionKind::Preview, None)
-            {
-                Ok(tss_checks::OpeningDecision::Permitted { .. }) => clean += 1,
-                Ok(tss_checks::OpeningDecision::NeedsConfirmation { .. }) => incomplete += 1,
-                Ok(tss_checks::OpeningDecision::BlockedThreat { .. }) => threats += 1,
-                _ => incomplete += 1,
-            }
+        if self.is_busy {
+            return;
         }
-        self.reload_catalog_state();
+        self.is_busy = true;
         self.status_message = Some(format!(
-            "Checked {} file(s): {} clean · {} incomplete · {} threat(s)",
-            targets.len(),
-            clean,
-            incomplete,
-            threats
+            "⏳ Checking {} file(s) with ClamAV in background...",
+            targets.len()
         ));
+        cx.notify();
+
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let summary = bg
+                .spawn(async move {
+                    let mut cat = Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store);
+                    let mut clean = 0usize;
+                    let mut incomplete = 0usize;
+                    let mut threats = 0usize;
+                    for path in &targets {
+                        match checker.check_for_action(
+                            cat.as_mut(),
+                            path,
+                            ActionKind::Preview,
+                            None,
+                        ) {
+                            Ok(tss_checks::OpeningDecision::Permitted { .. }) => clean += 1,
+                            Ok(tss_checks::OpeningDecision::NeedsConfirmation { .. }) => {
+                                incomplete += 1;
+                            }
+                            Ok(tss_checks::OpeningDecision::BlockedThreat { .. }) => threats += 1,
+                            _ => incomplete += 1,
+                        }
+                    }
+                    format!(
+                        "Checked {} file(s): {} clean · {} incomplete · {} threat(s)",
+                        targets.len(),
+                        clean,
+                        incomplete,
+                        threats
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                app.reload_catalog_state();
+                app.status_message = Some(summary);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn prompt_add_location(&mut self, cx: &mut Context<Self>) {
@@ -635,48 +763,77 @@ impl TssDesktopApp {
     pub(crate) fn open_in_reader(
         &mut self,
         path: &Path,
-        confirmation: Option<&OneTimeConfirmation>,
+        confirmation: Option<OneTimeConfirmation>,
+        cx: &mut Context<Self>,
     ) {
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let engine = DefaultPdfEngine;
-        match ReaderSession::open(
-            Some(&mut self.catalog),
-            &checker,
-            &engine,
-            None,
-            &self.temp_store,
-            path,
-            false,
-            confirmation,
-        ) {
-            Ok(session) => {
-                self.pending_confirmation = None;
-                self.reader = Some(session);
-                self.refresh_reader_preview();
-                self.controller.screen = AppScreen::Reader;
-                self.reload_catalog_state();
-                self.status_message = None;
-            }
-            Err(WorkflowError::ConfirmationRequired { path, sha256, .. }) => {
-                self.pending_confirmation = Some((path.clone(), sha256, ActionKind::OpenReader));
-                self.status_message = Some(format!(
-                    "Check incomplete for {}. Confirm Open anyway or Cancel.",
-                    file_label(&path)
-                ));
-                self.reload_catalog_state();
-            }
-            Err(WorkflowError::ThreatBlocked { path, threat_name }) => {
-                self.pending_confirmation = None;
-                self.status_message = Some(format!(
-                    "BLOCKED: Threat '{threat_name}' detected in {}.",
-                    path.display()
-                ));
-                self.reload_catalog_state();
-            }
-            Err(e) => {
-                self.status_message = Some(format!("Could not open document: {e}"));
-            }
+        if self.is_busy {
+            return;
         }
+        self.is_busy = true;
+        self.status_message = Some(format!("⏳ Checking {} with ClamAV...", file_label(path)));
+        cx.notify();
+
+        let path_owned = path.to_path_buf();
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = bg
+                .spawn(async move {
+                    let mut cat = Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store.clone());
+                    let engine = DefaultPdfEngine;
+                    ReaderSession::open(
+                        cat.as_mut(),
+                        &checker,
+                        &engine,
+                        None,
+                        &temp_store,
+                        &path_owned,
+                        false,
+                        confirmation.as_ref(),
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                match result {
+                    Ok(session) => {
+                        app.pending_confirmation = None;
+                        app.reader = Some(session);
+                        app.controller.screen = AppScreen::Reader;
+                        app.reload_catalog_state();
+                        app.status_message = None;
+                        app.refresh_reader_preview(cx);
+                    }
+                    Err(WorkflowError::ConfirmationRequired { path, sha256, .. }) => {
+                        app.pending_confirmation =
+                            Some((path.clone(), sha256, ActionKind::OpenReader));
+                        app.status_message = Some(format!(
+                            "Check incomplete for {}. Confirm Open anyway or Cancel.",
+                            file_label(&path)
+                        ));
+                        app.reload_catalog_state();
+                    }
+                    Err(WorkflowError::ThreatBlocked { path, threat_name }) => {
+                        app.pending_confirmation = None;
+                        app.status_message = Some(format!(
+                            "BLOCKED: Threat '{threat_name}' detected in {}.",
+                            path.display()
+                        ));
+                        app.reload_catalog_state();
+                    }
+                    Err(e) => {
+                        app.status_message = Some(format!("Could not open document: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_first_launch(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1167,8 +1324,7 @@ impl TssDesktopApp {
                                 .into_iter()
                                 .collect()
                         };
-                        app.batch_check_targets(targets);
-                        cx.notify();
+                        app.batch_check_targets(targets, cx);
                     }))
                     .child("Check files"),
             )
@@ -1256,7 +1412,7 @@ impl TssDesktopApp {
                         .on_click(cx.listener(move |app, event: &gpui::ClickEvent, _, cx| {
                             app.controller.library.active_row = Some(path.clone());
                             if event.click_count() >= 2 {
-                                app.open_in_reader(&path, None);
+                                app.open_in_reader(&path, None, cx);
                             }
                             cx.notify();
                         }))
@@ -1314,7 +1470,7 @@ impl TssDesktopApp {
                         .on_click(cx.listener(move |app, event: &gpui::ClickEvent, _, cx| {
                             app.controller.library.active_row = Some(path.clone());
                             if event.click_count() >= 2 {
-                                app.open_in_reader(&path, None);
+                                app.open_in_reader(&path, None, cx);
                             }
                             cx.notify();
                         }))
@@ -1529,8 +1685,7 @@ impl TssDesktopApp {
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.open_in_reader(&open_path, None);
-                                cx.notify();
+                                app.open_in_reader(&open_path, None, cx);
                             }))
                             .child(format!(
                                 "{} / {}",
@@ -1657,8 +1812,7 @@ impl TssDesktopApp {
                                 file_sha256: sha.clone(),
                                 action: ActionKind::OpenReader,
                             };
-                            app.open_in_reader(&path, Some(&conf));
-                            cx.notify();
+                            app.open_in_reader(&path, Some(conf), cx);
                         }))
                         .child(t(lang, TextKey::OpenAnyway)),
                 );
