@@ -35,91 +35,155 @@ impl TssDesktopApp {
         self.controller.screen = AppScreen::OrganizeWorkspace(mode);
     }
 
-    fn execute_split(&mut self) {
+    fn execute_split(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
         let Some(src) = self.organize_source.clone() else {
             self.status_message = Some("Choose a PDF to split first.".to_string());
             return;
         };
+        let label = file_label(&src);
         let bounds: Vec<usize> = self.split_boundaries.iter().copied().collect();
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let engine = DefaultPdfEngine;
-        match run_split_pdf(
-            Some(&mut self.catalog),
-            &checker,
-            &engine,
-            &self.temp_store,
-            &src,
-            &bounds,
-            None,
-            None,
-            false,
-            None,
-        ) {
-            Ok(split) => {
-                let count = split.parts.len();
-                self.prepared_split = Some(split);
-                self.status_message = Some(format!(
-                    "Prepared {count} split parts. Save individual parts or Save remaining."
-                ));
-            }
-            Err(e) => self.status_message = Some(format!("Split failed: {e}")),
-        }
-        self.reload_catalog_state();
+        self.is_busy = true;
+        self.busy_filename = Some(label.clone());
+        self.status_message = Some(format!("⏳ Checking & splitting {label} in background..."));
+        cx.notify();
+
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = bg
+                .spawn(async move {
+                    let mut cat = tss_catalog::Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store.clone());
+                    let engine = DefaultPdfEngine;
+                    run_split_pdf(
+                        cat.as_mut(),
+                        &checker,
+                        &engine,
+                        &temp_store,
+                        &src,
+                        &bounds,
+                        None,
+                        None,
+                        false,
+                        None,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                app.busy_filename = None;
+                match outcome {
+                    Ok(split) => {
+                        let count = split.parts.len();
+                        app.prepared_split = Some(split);
+                        app.status_message = Some(format!(
+                            "Prepared {count} split parts. Save individual parts or Save remaining."
+                        ));
+                    }
+                    Err(e) => app.status_message = Some(format!("Split failed: {e}")),
+                }
+                app.reload_catalog_state();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn execute_remove_or_extract(&mut self, mode: OrganizeMode) {
+    fn execute_remove_or_extract(&mut self, mode: OrganizeMode, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
         let Some(src) = self.organize_source.clone() else {
             self.status_message = Some("Choose a PDF first.".to_string());
             return;
         };
-        let pages: Vec<usize> = self.marked_pages.iter().copied().collect();
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let engine = DefaultPdfEngine;
-        let res = match mode {
-            OrganizeMode::Remove => run_remove_pages(
-                Some(&mut self.catalog),
-                &checker,
-                &engine,
-                &self.temp_store,
-                &src,
-                &pages,
-                None,
-                None,
-            ),
-            OrganizeMode::Extract => run_extract_pages(
-                Some(&mut self.catalog),
-                &checker,
-                &engine,
-                &self.temp_store,
-                &src,
-                &pages,
-                None,
-                None,
-                false,
-                None,
-            ),
-            OrganizeMode::Reorder => run_reorder_pages(
-                Some(&mut self.catalog),
-                &checker,
-                &engine,
-                &self.temp_store,
-                std::slice::from_ref(&src),
-                &self.reorder_plan,
-                &[],
-                None,
-            ),
-            _ => return,
-        };
-        match res {
-            Ok(out) => {
-                let p_count = out.page_count;
-                self.prepared_single = Some(out);
-                self.status_message =
-                    Some(format!("Prepared output ({p_count} pages). Click Save As."));
-            }
-            Err(e) => self.status_message = Some(format!("Organize failed: {e}")),
+        if !matches!(
+            mode,
+            OrganizeMode::Remove | OrganizeMode::Extract | OrganizeMode::Reorder
+        ) {
+            return;
         }
-        self.reload_catalog_state();
+        let label = file_label(&src);
+        let pages: Vec<usize> = self.marked_pages.iter().copied().collect();
+        let reorder_plan = self.reorder_plan.clone();
+        self.is_busy = true;
+        self.busy_filename = Some(label.clone());
+        self.status_message = Some(format!("⏳ Checking & processing {label} in background..."));
+        cx.notify();
+
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = bg
+                .spawn(async move {
+                    let mut cat = tss_catalog::Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store.clone());
+                    let engine = DefaultPdfEngine;
+                    match mode {
+                        OrganizeMode::Remove => run_remove_pages(
+                            cat.as_mut(),
+                            &checker,
+                            &engine,
+                            &temp_store,
+                            &src,
+                            &pages,
+                            None,
+                            None,
+                        ),
+                        OrganizeMode::Extract => run_extract_pages(
+                            cat.as_mut(),
+                            &checker,
+                            &engine,
+                            &temp_store,
+                            &src,
+                            &pages,
+                            None,
+                            None,
+                            false,
+                            None,
+                        ),
+                        OrganizeMode::Reorder => run_reorder_pages(
+                            cat.as_mut(),
+                            &checker,
+                            &engine,
+                            &temp_store,
+                            std::slice::from_ref(&src),
+                            &reorder_plan,
+                            &[],
+                            None,
+                        ),
+                        _ => unreachable!(),
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                app.busy_filename = None;
+                match outcome {
+                    Ok(out) => {
+                        let p_count = out.page_count;
+                        app.prepared_single = Some(out);
+                        app.status_message =
+                            Some(format!("Prepared output ({p_count} pages). Click Save As."));
+                    }
+                    Err(e) => app.status_message = Some(format!("Organize failed: {e}")),
+                }
+                app.reload_catalog_state();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn prompt_save_single_output(&mut self, default_name: &'static str, cx: &mut Context<Self>) {
@@ -305,6 +369,7 @@ impl TssDesktopApp {
             .bg(p.bg)
             .text_color(p.text)
             .child(header)
+            .children(self.render_workspace_busy_banner(p, cx))
             .child(body)
     }
 
@@ -407,11 +472,13 @@ impl TssDesktopApp {
                                 .text_color(p.accent_text)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.execute_merge(Some(OneTimeConfirmation {
-                                        file_sha256: sha.clone(),
-                                        action: ActionKind::MergePdfs,
-                                    }));
-                                    cx.notify();
+                                    app.execute_merge(
+                                        Some(OneTimeConfirmation {
+                                            file_sha256: sha.clone(),
+                                            action: ActionKind::MergePdfs,
+                                        }),
+                                        cx,
+                                    );
                                 }))
                                 .child("Continue to Merge PDFs anyway (one-time)")
                         })
@@ -442,8 +509,7 @@ impl TssDesktopApp {
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
                                     .on_click(cx.listener(|app, _, _, cx| {
-                                        app.execute_merge(None);
-                                        cx.notify();
+                                        app.execute_merge(None, cx);
                                     }))
                                     .child(format!(
                                         "{} ({})",
@@ -554,8 +620,7 @@ impl TssDesktopApp {
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.execute_split();
-                                cx.notify();
+                                app.execute_split(cx);
                             }))
                             .child(t(lang, TextKey::SplitPdf)),
                     )
@@ -726,8 +791,7 @@ impl TssDesktopApp {
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.execute_remove_or_extract(mode);
-                                cx.notify();
+                                app.execute_remove_or_extract(mode, cx);
                             }))
                             .child(action_lbl),
                     )
@@ -895,8 +959,7 @@ impl TssDesktopApp {
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.execute_remove_or_extract(OrganizeMode::Reorder);
-                                cx.notify();
+                                app.execute_remove_or_extract(OrganizeMode::Reorder, cx);
                             }))
                             .child(t(lang, TextKey::ReorderPages)),
                     )

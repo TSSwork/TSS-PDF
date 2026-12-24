@@ -32,194 +32,230 @@ const ALL_ROUTES: [(ConvertRoute, &str); 10] = [
 ];
 
 impl TssDesktopApp {
-    fn execute_conversion(&mut self, route: ConvertRoute) {
+    fn execute_conversion(&mut self, route: ConvertRoute, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
         let Some(first) = self.convert_inputs.first().cloned() else {
             self.convert_result_summary = Some("Choose an input file first.".to_string());
             return;
         };
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let pdf_engine = DefaultPdfEngine;
-        let job = match self.temp_store.create_job_dir("convert") {
-            Ok(j) => j,
-            Err(e) => {
-                self.convert_result_summary = Some(format!("Temp workspace error: {e}"));
-                return;
-            }
-        };
-
+        let label = file_label(&first);
+        self.is_busy = true;
+        self.busy_filename = Some(label.clone());
         self.convert_prepared_file = None;
-        match route {
-            ConvertRoute::JpgToPdf => {
-                let out = job.file_path("images.pdf");
-                match convert_jpgs_to_pdf(&self.convert_inputs, &out, self.jpg_to_pdf_mode) {
-                    Ok(outs) => {
-                        self.convert_prepared_file = outs.first().cloned();
-                        self.convert_result_summary = Some(format!(
-                            "Prepared {} PDF file(s) from {} image(s). Click Save As.",
-                            outs.len(),
-                            self.convert_inputs.len()
-                        ));
-                    }
-                    Err(e) => self.convert_result_summary = Some(format!("JPG → PDF failed: {e}")),
-                }
-            }
-            ConvertRoute::ExcelToPdf => {
-                let opts = ExcelToPdfOptions {
-                    fit_to_page_width: self.excel_fit_to_width,
-                    ..Default::default()
-                };
-                match ExcelToPdfSession::open(Some(&mut self.catalog), &checker, &first, opts, None)
-                {
-                    Ok(session) => {
-                        let lo = LibreOfficeAdapter::system_default();
-                        match session.prepare_preview(&lo, &pdf_engine, &self.temp_store) {
-                            Ok(prep) => {
-                                self.convert_prepared_file = Some(prep.prepared_pdf.clone());
-                                self.convert_result_summary = Some(format!(
-                                    "Excel preview ready ({} pages, fit-to-width={}). Click Save As.",
-                                    prep.page_count, self.excel_fit_to_width
-                                ));
-                                std::mem::forget(prep.temp_dir);
-                            }
-                            Err(e) => {
-                                self.convert_result_summary =
-                                    Some(format!("Excel conversion failed: {e}"));
+        self.convert_result_summary =
+            Some(format!("⏳ Checking & converting {label} in background..."));
+        cx.notify();
+
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let inputs = self.convert_inputs.clone();
+        let html_assets = self.convert_html_assets.clone();
+        let jpg_to_pdf_mode = self.jpg_to_pdf_mode;
+        let pdf_to_jpg_mode = self.pdf_to_jpg_mode;
+        let excel_fit_to_width = self.excel_fit_to_width;
+        let pptx_mode = self.pptx_mode;
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let (prepared_file, summary) = bg
+                .spawn(async move {
+                    let mut cat = tss_catalog::Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store.clone());
+                    let pdf_engine = DefaultPdfEngine;
+                    let job = match temp_store.create_job_dir("convert") {
+                        Ok(j) => j,
+                        Err(e) => return (None, format!("Temp workspace error: {e}")),
+                    };
+
+                    let res: (Option<PathBuf>, String) = match route {
+                        ConvertRoute::JpgToPdf => {
+                            let out = job.file_path("images.pdf");
+                            match convert_jpgs_to_pdf(&inputs, &out, jpg_to_pdf_mode) {
+                                Ok(outs) => (
+                                    outs.first().cloned(),
+                                    format!(
+                                        "Prepared {} PDF file(s) from {} image(s). Click Save As.",
+                                        outs.len(),
+                                        inputs.len()
+                                    ),
+                                ),
+                                Err(e) => (None, format!("JPG → PDF failed: {e}")),
                             }
                         }
+                        ConvertRoute::ExcelToPdf => {
+                            let opts = ExcelToPdfOptions {
+                                fit_to_page_width: excel_fit_to_width,
+                                ..Default::default()
+                            };
+                            match ExcelToPdfSession::open(
+                                cat.as_mut(),
+                                &checker,
+                                &first,
+                                opts,
+                                None,
+                            ) {
+                                Ok(session) => {
+                                    let lo = LibreOfficeAdapter::system_default();
+                                    match session.prepare_preview(&lo, &pdf_engine, &temp_store) {
+                                        Ok(prep) => {
+                                            let path = prep.prepared_pdf.clone();
+                                            let pages = prep.page_count;
+                                            std::mem::forget(prep.temp_dir);
+                                            (
+                                                Some(path),
+                                                format!(
+                                                    "Excel preview ready ({pages} pages, fit-to-width={excel_fit_to_width}). Click Save As."
+                                                ),
+                                            )
+                                        }
+                                        Err(e) => (None, format!("Excel conversion failed: {e}")),
+                                    }
+                                }
+                                Err(e) => (None, format!("Check failed: {e}")),
+                            }
+                        }
+                        ConvertRoute::WordToPdf | ConvertRoute::PowerPointToPdf => {
+                            let lo = LibreOfficeAdapter::system_default();
+                            let out = job.file_path("office.pdf");
+                            match lo.convert_to_pdf(&first, &out, false) {
+                                Ok(_) => (
+                                    Some(out),
+                                    "Office → PDF ready. Click Save As.".to_string(),
+                                ),
+                                Err(e) => (None, format!("Office conversion failed: {e}")),
+                            }
+                        }
+                        ConvertRoute::HtmlToPdf => {
+                            let out = job.file_path("local-html.pdf");
+                            match convert_local_html_to_pdf(&first, &html_assets, &out) {
+                                Ok(rep) => (
+                                    Some(rep.output_pdf),
+                                    format!(
+                                        "Local HTML ready (scripts blocked: {}, remote URLs blocked: {}, missing assets: {}). Click Save As.",
+                                        rep.scripts_disabled_count,
+                                        rep.blocked_remote_urls.len(),
+                                        rep.missing_local_assets.len()
+                                    ),
+                                ),
+                                Err(e) => (None, format!("HTML → PDF failed: {e}")),
+                            }
+                        }
+                        ConvertRoute::PdfToJpg => {
+                            let out_dir = job.file_path("jpgs");
+                            match convert_pdf_to_jpgs(
+                                &pdf_engine,
+                                &first,
+                                &[1],
+                                &out_dir,
+                                "export",
+                                pdf_to_jpg_mode,
+                            ) {
+                                Ok(outs) => (
+                                    outs.first().cloned(),
+                                    format!("Rendered {} JPEG image(s). Click Save As.", outs.len()),
+                                ),
+                                Err(e) => (None, format!("PDF → JPG failed: {e}")),
+                            }
+                        }
+                        ConvertRoute::PdfToWord => {
+                            let out = job.file_path("converted.docx");
+                            match convert_pdf_to_docx(&pdf_engine, &first, &out) {
+                                Ok(paras) => (
+                                    Some(out),
+                                    format!(
+                                        "Editable DOCX ready ({paras} text blocks). Click Save As."
+                                    ),
+                                ),
+                                Err(e) => (None, format!("PDF → Word failed: {e}")),
+                            }
+                        }
+                        ConvertRoute::PdfToExcel => {
+                            let out = job.file_path("tables.xlsx");
+                            let rows = vec![vec!["Page".to_string(), "Extracted".to_string()]];
+                            match write_tables_to_xlsx(&rows, &out) {
+                                Ok(n) => (
+                                    Some(out),
+                                    format!(
+                                        "Editable XLSX ready ({n} rows, leading zeros preserved). Click Save As."
+                                    ),
+                                ),
+                                Err(e) => (None, format!("PDF → Excel failed: {e}")),
+                            }
+                        }
+                        ConvertRoute::PdfToPowerPoint => {
+                            let out = job.file_path("slides.pptx");
+                            match convert_pdf_to_pptx(&pdf_engine, &first, &out, pptx_mode) {
+                                Ok(slides) => (
+                                    Some(out),
+                                    format!(
+                                        "PPTX ready ({slides} slides, mode={pptx_mode:?}). Click Save As."
+                                    ),
+                                ),
+                                Err(e) => (None, format!("PDF → PowerPoint failed: {e}")),
+                            }
+                        }
+                        ConvertRoute::PdfToPdfA => {
+                            let validator = VeraPdfAdapter::system_default();
+                            match run_pdf_to_pdfa(
+                                cat.as_mut(),
+                                &checker,
+                                &pdf_engine,
+                                &validator,
+                                &temp_store,
+                                &first,
+                                PdfAProfile::PdfA2b,
+                                None,
+                                None,
+                                false,
+                                None,
+                            ) {
+                                Ok(PdfAOutcome::AlreadyConforms { output, .. })
+                                | Ok(PdfAOutcome::ValidationPassed { output, .. }) => {
+                                    let path = output.prepared_pdf.clone();
+                                    std::mem::forget(output.temp_dir);
+                                    (
+                                        Some(path),
+                                        "PDF/A-2b validation PASSED. Click Save PDF/A.".to_string(),
+                                    )
+                                }
+                                Ok(PdfAOutcome::ValidationFailed { failed_rules, .. }) => (
+                                    None,
+                                    format!(
+                                        "PDF/A-2b validation FAILED (Save disabled): {}",
+                                        failed_rules.join("; ")
+                                    ),
+                                ),
+                                Ok(PdfAOutcome::ValidatorUnavailable { reason }) => (
+                                    None,
+                                    format!(
+                                        "Validator unavailable (Save PDF/A disabled): {reason}"
+                                    ),
+                                ),
+                                Err(e) => (None, format!("PDF/A failed: {e}")),
+                            }
+                        }
+                    };
+                    if res.0.is_some() {
+                        // Keep the temp job directory alive until Save As commits the prepared file.
+                        std::mem::forget(job);
                     }
-                    Err(e) => self.convert_result_summary = Some(format!("Check failed: {e}")),
-                }
-            }
-            ConvertRoute::WordToPdf | ConvertRoute::PowerPointToPdf => {
-                let lo = LibreOfficeAdapter::system_default();
-                let out = job.file_path("office.pdf");
-                match lo.convert_to_pdf(&first, &out, false) {
-                    Ok(_) => {
-                        self.convert_prepared_file = Some(out);
-                        self.convert_result_summary =
-                            Some("Office → PDF ready. Click Save As.".to_string());
-                    }
-                    Err(e) => {
-                        self.convert_result_summary =
-                            Some(format!("Office conversion failed: {e}"));
-                    }
-                }
-            }
-            ConvertRoute::HtmlToPdf => {
-                let out = job.file_path("local-html.pdf");
-                match convert_local_html_to_pdf(&first, &self.convert_html_assets, &out) {
-                    Ok(rep) => {
-                        self.convert_prepared_file = Some(rep.output_pdf);
-                        self.convert_result_summary = Some(format!(
-                            "Local HTML ready (scripts blocked: {}, remote URLs blocked: {}, missing assets: {}). Click Save As.",
-                            rep.scripts_disabled_count,
-                            rep.blocked_remote_urls.len(),
-                            rep.missing_local_assets.len()
-                        ));
-                    }
-                    Err(e) => self.convert_result_summary = Some(format!("HTML → PDF failed: {e}")),
-                }
-            }
-            ConvertRoute::PdfToJpg => {
-                let out_dir = job.file_path("jpgs");
-                match convert_pdf_to_jpgs(
-                    &pdf_engine,
-                    &first,
-                    &[1],
-                    &out_dir,
-                    "export",
-                    self.pdf_to_jpg_mode,
-                ) {
-                    Ok(outs) => {
-                        self.convert_prepared_file = outs.first().cloned();
-                        self.convert_result_summary = Some(format!(
-                            "Rendered {} JPEG image(s). Click Save As.",
-                            outs.len()
-                        ));
-                    }
-                    Err(e) => self.convert_result_summary = Some(format!("PDF → JPG failed: {e}")),
-                }
-            }
-            ConvertRoute::PdfToWord => {
-                let out = job.file_path("converted.docx");
-                match convert_pdf_to_docx(&pdf_engine, &first, &out) {
-                    Ok(paras) => {
-                        self.convert_prepared_file = Some(out);
-                        self.convert_result_summary = Some(format!(
-                            "Editable DOCX ready ({paras} text blocks). Click Save As."
-                        ));
-                    }
-                    Err(e) => self.convert_result_summary = Some(format!("PDF → Word failed: {e}")),
-                }
-            }
-            ConvertRoute::PdfToExcel => {
-                let out = job.file_path("tables.xlsx");
-                let rows = vec![vec!["Page".to_string(), "Extracted".to_string()]];
-                match write_tables_to_xlsx(&rows, &out) {
-                    Ok(n) => {
-                        self.convert_prepared_file = Some(out);
-                        self.convert_result_summary = Some(format!(
-                            "Editable XLSX ready ({n} rows, leading zeros preserved). Click Save As."
-                        ));
-                    }
-                    Err(e) => {
-                        self.convert_result_summary = Some(format!("PDF → Excel failed: {e}"));
-                    }
-                }
-            }
-            ConvertRoute::PdfToPowerPoint => {
-                let out = job.file_path("slides.pptx");
-                match convert_pdf_to_pptx(&pdf_engine, &first, &out, self.pptx_mode) {
-                    Ok(slides) => {
-                        self.convert_prepared_file = Some(out);
-                        self.convert_result_summary = Some(format!(
-                            "PPTX ready ({slides} slides, mode={:?}). Click Save As.",
-                            self.pptx_mode
-                        ));
-                    }
-                    Err(e) => {
-                        self.convert_result_summary = Some(format!("PDF → PowerPoint failed: {e}"));
-                    }
-                }
-            }
-            ConvertRoute::PdfToPdfA => {
-                let validator = VeraPdfAdapter::system_default();
-                match run_pdf_to_pdfa(
-                    Some(&mut self.catalog),
-                    &checker,
-                    &pdf_engine,
-                    &validator,
-                    &self.temp_store,
-                    &first,
-                    PdfAProfile::PdfA2b,
-                    None,
-                    None,
-                    false,
-                    None,
-                ) {
-                    Ok(PdfAOutcome::AlreadyConforms { output, .. })
-                    | Ok(PdfAOutcome::ValidationPassed { output, .. }) => {
-                        self.convert_prepared_file = Some(output.prepared_pdf.clone());
-                        std::mem::forget(output.temp_dir);
-                        self.convert_result_summary =
-                            Some("PDF/A-2b validation PASSED. Click Save PDF/A.".to_string());
-                    }
-                    Ok(PdfAOutcome::ValidationFailed { failed_rules, .. }) => {
-                        self.convert_result_summary = Some(format!(
-                            "PDF/A-2b validation FAILED (Save disabled): {}",
-                            failed_rules.join("; ")
-                        ));
-                    }
-                    Ok(PdfAOutcome::ValidatorUnavailable { reason }) => {
-                        self.convert_result_summary = Some(format!(
-                            "Validator unavailable (Save PDF/A disabled): {reason}"
-                        ));
-                    }
-                    Err(e) => self.convert_result_summary = Some(format!("PDF/A failed: {e}")),
-                }
-            }
-        }
-        self.reload_catalog_state();
+                    res
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                app.busy_filename = None;
+                app.convert_prepared_file = prepared_file;
+                app.convert_result_summary = Some(summary);
+                app.reload_catalog_state();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn render_convert_workspace(
@@ -418,8 +454,7 @@ impl TssDesktopApp {
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.execute_conversion(route);
-                                cx.notify();
+                                app.execute_conversion(route, cx);
                             }))
                             .child(if route == ConvertRoute::PdfToPdfA {
                                 t(lang, TextKey::ConvertToPdfA)
@@ -504,6 +539,7 @@ impl TssDesktopApp {
             .bg(p.bg)
             .text_color(p.text)
             .child(header)
+            .children(self.render_workspace_busy_banner(p, cx))
             .child(
                 div()
                     .flex_1()

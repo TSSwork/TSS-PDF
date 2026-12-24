@@ -38,97 +38,154 @@ impl TssDesktopApp {
         .detach();
     }
 
-    fn execute_compress(&mut self) {
+    fn execute_compress(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
         let Some(src) = self.optimize_source.clone() else {
             self.optimize_result_summary = Some("Choose a PDF first.".to_string());
             return;
         };
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let engine = DefaultPdfEngine;
-        match run_compress_pdf(
-            Some(&mut self.catalog),
-            &checker,
-            &engine,
-            &self.temp_store,
-            &src,
-            None,
-            None,
-        ) {
-            Ok(CompressOutcome::SmallerCopyReady {
-                output,
-                original_bytes,
-                compressed_bytes,
-            }) => {
-                let saved_pct =
-                    100.0 * (1.0 - (compressed_bytes as f64 / original_bytes.max(1) as f64));
-                self.prepared_single = Some(output);
-                self.optimize_result_summary = Some(format!(
-                    "Smaller copy ready: {} KB → {} KB ({saved_pct:.1}% smaller). Click Save As.",
-                    original_bytes.div_ceil(1024),
-                    compressed_bytes.div_ceil(1024)
-                ));
-            }
-            Ok(CompressOutcome::NoReductionAchieved {
-                original_bytes,
-                candidate_bytes,
-            }) => {
-                self.prepared_single = None;
-                self.optimize_result_summary = Some(format!(
-                    "No reduction achieved (original {} KB, candidate {} KB). Original kept.",
-                    original_bytes.div_ceil(1024),
-                    candidate_bytes.div_ceil(1024)
-                ));
-            }
-            Err(e) => self.optimize_result_summary = Some(format!("Couldn't compress: {e}")),
-        }
-        self.reload_catalog_state();
+        let label = file_label(&src);
+        self.is_busy = true;
+        self.busy_filename = Some(label.clone());
+        self.optimize_result_summary = Some(format!(
+            "⏳ Checking & compressing {label} in background..."
+        ));
+        cx.notify();
+
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = bg
+                .spawn(async move {
+                    let mut cat = tss_catalog::Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store.clone());
+                    let engine = DefaultPdfEngine;
+                    run_compress_pdf(
+                        cat.as_mut(),
+                        &checker,
+                        &engine,
+                        &temp_store,
+                        &src,
+                        None,
+                        None,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                app.busy_filename = None;
+                match outcome {
+                    Ok(CompressOutcome::SmallerCopyReady {
+                        output,
+                        original_bytes,
+                        compressed_bytes,
+                    }) => {
+                        let saved_pct = 100.0
+                            * (1.0 - (compressed_bytes as f64 / original_bytes.max(1) as f64));
+                        app.prepared_single = Some(output);
+                        app.optimize_result_summary = Some(format!(
+                            "Smaller copy ready: {} KB → {} KB ({saved_pct:.1}% smaller). Click Save As.",
+                            original_bytes.div_ceil(1024),
+                            compressed_bytes.div_ceil(1024)
+                        ));
+                    }
+                    Ok(CompressOutcome::NoReductionAchieved {
+                        original_bytes,
+                        candidate_bytes,
+                    }) => {
+                        app.prepared_single = None;
+                        app.optimize_result_summary = Some(format!(
+                            "No reduction achieved (original {} KB, candidate {} KB). Original kept.",
+                            original_bytes.div_ceil(1024),
+                            candidate_bytes.div_ceil(1024)
+                        ));
+                    }
+                    Err(e) => app.optimize_result_summary = Some(format!("Couldn't compress: {e}")),
+                }
+                app.reload_catalog_state();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn execute_repair(&mut self) {
+    fn execute_repair(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
         let Some(src) = self.optimize_source.clone() else {
             self.optimize_result_summary = Some("Choose a PDF first.".to_string());
             return;
         };
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let engine = DefaultPdfEngine;
-        match run_repair_pdf(
-            Some(&mut self.catalog),
-            &checker,
-            &engine,
-            &self.temp_store,
-            &src,
-            None,
-        ) {
-            Ok(RepairOutcome::NoRepairNeeded { page_count }) => {
-                self.prepared_single = None;
-                self.optimize_result_summary =
-                    Some(format!("No repair needed ({page_count} readable pages)."));
-            }
-            Ok(RepairOutcome::RecoveredCopyReady { output }) => {
-                let pages = output.page_count;
-                self.prepared_single = Some(output);
-                self.optimize_result_summary = Some(format!(
-                    "Recovered copy ready ({pages} pages). Click Save As."
-                ));
-            }
-            Ok(RepairOutcome::RecoveredWithWarnings { output, warnings }) => {
-                let pages = output.page_count;
-                self.prepared_single = Some(output);
-                self.optimize_result_summary = Some(format!(
-                    "Recovered with warnings ({pages} pages readable): {}",
-                    warnings.join("; ")
-                ));
-            }
-            Ok(RepairOutcome::CouldNotRecover { reason }) => {
-                self.prepared_single = None;
-                self.optimize_result_summary = Some(format!("Couldn't recover: {reason}"));
-            }
-            Err(e) => self.optimize_result_summary = Some(format!("Repair failed: {e}")),
-        }
-        self.reload_catalog_state();
+        let label = file_label(&src);
+        self.is_busy = true;
+        self.busy_filename = Some(label.clone());
+        self.optimize_result_summary =
+            Some(format!("⏳ Checking & repairing {label} in background..."));
+        cx.notify();
+
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = bg
+                .spawn(async move {
+                    let mut cat = tss_catalog::Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store.clone());
+                    let engine = DefaultPdfEngine;
+                    run_repair_pdf(cat.as_mut(), &checker, &engine, &temp_store, &src, None)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                app.busy_filename = None;
+                match outcome {
+                    Ok(RepairOutcome::NoRepairNeeded { page_count }) => {
+                        app.prepared_single = None;
+                        app.optimize_result_summary =
+                            Some(format!("No repair needed ({page_count} readable pages)."));
+                    }
+                    Ok(RepairOutcome::RecoveredCopyReady { output }) => {
+                        let pages = output.page_count;
+                        app.prepared_single = Some(output);
+                        app.optimize_result_summary = Some(format!(
+                            "Recovered copy ready ({pages} pages). Click Save As."
+                        ));
+                    }
+                    Ok(RepairOutcome::RecoveredWithWarnings { output, warnings }) => {
+                        let pages = output.page_count;
+                        app.prepared_single = Some(output);
+                        app.optimize_result_summary = Some(format!(
+                            "Recovered with warnings ({pages} pages readable): {}",
+                            warnings.join("; ")
+                        ));
+                    }
+                    Ok(RepairOutcome::CouldNotRecover { reason }) => {
+                        app.prepared_single = None;
+                        app.optimize_result_summary = Some(format!("Couldn't recover: {reason}"));
+                    }
+                    Err(e) => app.optimize_result_summary = Some(format!("Repair failed: {e}")),
+                }
+                app.reload_catalog_state();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn execute_ocr(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
         let Some(src) = self.optimize_source.clone() else {
             self.optimize_result_summary = Some("Choose a PDF first.".to_string());
             return;
@@ -139,48 +196,73 @@ impl TssDesktopApp {
                 Some("Select at least one OCR language (eng, sin, or tam).".to_string());
             return;
         }
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let engine = DefaultPdfEngine;
-        let session = match OcrSession::open(
-            Some(&mut self.catalog),
-            &checker,
-            &engine,
-            &src,
-            langs,
-            None,
-            None,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                self.optimize_result_summary = Some(format!("OCR check failed: {e}"));
-                self.reload_catalog_state();
-                return;
-            }
-        };
-        self.reload_catalog_state();
-        if session.already_searchable {
-            self.ocr_session = Some(session);
-            self.optimize_result_summary =
-                Some("Already searchable — existing text shown.".to_string());
-            return;
-        }
+        self.is_busy = true;
+        self.busy_filename = Some(file_label(&src));
+        self.optimize_result_summary = Some(format!(
+            "⏳ Checking & running OCR on {} in background...",
+            file_label(&src)
+        ));
+        cx.notify();
 
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
         let pack_mgr = self.pack_manager();
-        let tess = TesseractAdapter::system_default();
-        let mut session = session;
-        match session.run_ocr(&tess, &pack_mgr, None) {
-            Ok(count) => {
-                self.optimize_result_summary = Some(format!(
-                    "Processed {count} page(s). Review recognized text and click Save searchable PDF."
-                ));
-            }
-            Err(e) => {
-                self.optimize_result_summary = Some(format!("OCR stopped: {e}"));
-            }
-        }
-        self.ocr_selected_page = 1;
-        self.ocr_session = Some(session);
-        self.refresh_ocr_preview(cx);
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = bg
+                .spawn(async move {
+                    let mut cat = tss_catalog::Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store);
+                    let engine = DefaultPdfEngine;
+                    let mut session = OcrSession::open(
+                        cat.as_mut(),
+                        &checker,
+                        &engine,
+                        &src,
+                        langs,
+                        None,
+                        None,
+                    )
+                    .map_err(|e| format!("OCR check failed: {e}"))?;
+
+                    if session.already_searchable {
+                        return Ok((
+                            session,
+                            "Already searchable — existing text shown.".to_string(),
+                        ));
+                    }
+                    let tess = TesseractAdapter::system_default();
+                    let summary = match session.run_ocr(&tess, &pack_mgr, None) {
+                        Ok(count) => format!(
+                            "Processed {count} page(s). Review recognized text and click Save searchable PDF."
+                        ),
+                        Err(e) => format!("OCR stopped: {e}"),
+                    };
+                    Ok((session, summary))
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_busy = false;
+                app.busy_filename = None;
+                app.reload_catalog_state();
+                match outcome {
+                    Ok((session, summary)) => {
+                        app.ocr_selected_page = 1;
+                        app.ocr_session = Some(session);
+                        app.optimize_result_summary = Some(summary);
+                        app.refresh_ocr_preview(cx);
+                    }
+                    Err(msg) => {
+                        app.optimize_result_summary = Some(msg);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn prompt_save_ocr_pdf(&mut self, cx: &mut Context<Self>) {
@@ -351,11 +433,10 @@ impl TssDesktopApp {
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         if is_compress {
-                                            app.execute_compress();
+                                            app.execute_compress(cx);
                                         } else {
-                                            app.execute_repair();
+                                            app.execute_repair(cx);
                                         }
-                                        cx.notify();
                                     }))
                                     .child(if is_compress {
                                         "Preserve image quality · Compress"
@@ -685,6 +766,7 @@ impl TssDesktopApp {
             .bg(p.bg)
             .text_color(p.text)
             .child(header)
+            .children(self.render_workspace_busy_banner(p, cx))
             .child(body)
     }
 }

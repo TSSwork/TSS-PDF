@@ -636,19 +636,43 @@ impl TssDesktopApp {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(folder) = paths.into_iter().next()
             {
-                let _ = this.update(cx, |app, cx| {
-                    match app.controller.add_location(&mut app.catalog, &folder) {
-                        Ok(()) => {
-                            app.reload_catalog_state();
-                            app.status_message =
-                                Some(format!("Indexed folder: {}", folder.display()));
-                        }
-                        Err(e) => {
-                            app.status_message = Some(format!("Could not add location: {e}"));
-                        }
-                    }
+                let params = this.update(cx, |app, cx| {
+                    app.is_busy = true;
+                    app.busy_filename = Some(file_label(&folder));
+                    app.status_message = Some(format!("⏳ Indexing {}...", folder.display()));
                     cx.notify();
+                    (
+                        app.data_dir.join("catalog.sqlite"),
+                        app.controller.discovery_options.clone(),
+                        cx.background_executor().clone(),
+                    )
                 });
+                if let Ok((db_path, opts, bg)) = params {
+                    let folder_bg = folder.clone();
+                    let res = bg
+                        .spawn(async move {
+                            let mut cat = Catalog::open(&db_path).map_err(|e| e.to_string())?;
+                            cat.add_location(&folder_bg, &opts)
+                                .map(|(_, r)| r.discovered)
+                                .map_err(|e| e.to_string())
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        app.is_busy = false;
+                        app.busy_filename = None;
+                        match res {
+                            Ok(count) => {
+                                app.reload_catalog_state();
+                                app.status_message =
+                                    Some(format!("Indexed {} ({count} file(s))", folder.display()));
+                            }
+                            Err(e) => {
+                                app.status_message = Some(format!("Could not add location: {e}"));
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
@@ -676,58 +700,111 @@ impl TssDesktopApp {
         .detach();
     }
 
-    pub(crate) fn execute_merge(&mut self, confirmation: Option<OneTimeConfirmation>) {
-        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
-        let confs: Vec<OneTimeConfirmation> = confirmation.into_iter().collect();
-        let qpdf = QpdfEngine::system_default();
-
-        let res = if qpdf.is_available() {
-            self.controller
-                .run_merge(&mut self.catalog, &checker, &qpdf, &self.temp_store, &confs)
-        } else {
-            let engine = DefaultPdfEngine;
-            self.controller.run_merge(
-                &mut self.catalog,
-                &checker,
-                &engine,
-                &self.temp_store,
-                &confs,
-            )
+    pub(crate) fn execute_merge(
+        &mut self,
+        confirmation: Option<OneTimeConfirmation>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy {
+            return;
+        }
+        let Some(sources) = self
+            .controller
+            .merge_session
+            .as_ref()
+            .map(|s| s.ordered_sources.clone())
+        else {
+            self.status_message = Some("Select at least two PDFs to merge.".to_string());
+            return;
         };
 
-        self.reload_catalog_state();
-        match res {
-            Ok(()) => {
-                self.pending_confirmation = None;
-                let pages = self
-                    .controller
-                    .prepared_merge
-                    .as_ref()
-                    .map(|p| p.page_count)
-                    .unwrap_or(0);
-                self.status_message = Some(format!(
-                    "Merged copy ready ({pages} pages). Click Save As to save a separate file."
-                ));
-            }
-            Err(WorkflowError::ConfirmationRequired { path, sha256, .. }) => {
-                self.pending_confirmation = Some((path.clone(), sha256, ActionKind::MergePdfs));
-                self.status_message = Some(format!(
-                    "Check incomplete for {}. Confirm one-time override or cancel.",
-                    file_label(&path)
-                ));
-            }
-            Err(WorkflowError::ThreatBlocked { path, threat_name }) => {
-                self.pending_confirmation = None;
-                self.status_message = Some(format!(
-                    "BLOCKED: Threat '{threat_name}' detected in {}.",
-                    path.display()
-                ));
-            }
-            Err(e) => {
-                self.pending_confirmation = None;
-                self.status_message = Some(format!("Merge failed: {e}"));
-            }
-        }
+        self.active_check_id = self.active_check_id.wrapping_add(1);
+        let check_id = self.active_check_id;
+        self.is_busy = true;
+        self.busy_filename = Some(format!("{} PDFs", sources.len()));
+        self.status_message = Some(format!(
+            "⏳ Checking & merging {} PDFs in background...",
+            sources.len()
+        ));
+        cx.notify();
+
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let scanner = self.scanner();
+        let temp_store = self.temp_store.clone();
+        let confs: Vec<OneTimeConfirmation> = confirmation.into_iter().collect();
+        let bg = cx.background_executor().clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move {
+                    let mut cat = Catalog::open(&db_path).ok();
+                    let checker = DocumentChecker::new(scanner, temp_store.clone());
+                    let mut session = tss_workflows::MergeSession::new(sources);
+                    let qpdf = QpdfEngine::system_default();
+                    if qpdf.is_available() {
+                        session.check_and_prepare(
+                            cat.as_mut(),
+                            &checker,
+                            &qpdf,
+                            &temp_store,
+                            &confs,
+                        )
+                    } else {
+                        let engine = DefaultPdfEngine;
+                        session.check_and_prepare(
+                            cat.as_mut(),
+                            &checker,
+                            &engine,
+                            &temp_store,
+                            &confs,
+                        )
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != check_id {
+                    if let Ok(prep) = res {
+                        prep.discard();
+                    }
+                    return;
+                }
+                app.is_busy = false;
+                app.busy_filename = None;
+                app.reload_catalog_state();
+                match res {
+                    Ok(prepared) => {
+                        app.pending_confirmation = None;
+                        let pages = prepared.page_count;
+                        app.controller.prepared_merge = Some(prepared);
+                        app.status_message = Some(format!(
+                            "Merged copy ready ({pages} pages). Click Save As to save a separate file."
+                        ));
+                    }
+                    Err(WorkflowError::ConfirmationRequired { path, sha256, .. }) => {
+                        app.pending_confirmation =
+                            Some((path.clone(), sha256, ActionKind::MergePdfs));
+                        app.status_message = Some(format!(
+                            "Check incomplete for {}. Confirm one-time override or cancel.",
+                            file_label(&path)
+                        ));
+                    }
+                    Err(WorkflowError::ThreatBlocked { path, threat_name }) => {
+                        app.pending_confirmation = None;
+                        app.status_message = Some(format!(
+                            "BLOCKED: Threat '{threat_name}' detected in {}.",
+                            path.display()
+                        ));
+                    }
+                    Err(e) => {
+                        app.pending_confirmation = None;
+                        app.status_message = Some(format!("Merge failed: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn prompt_save_merge(&mut self, cx: &mut Context<Self>) {
@@ -857,6 +934,53 @@ impl TssDesktopApp {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn render_workspace_busy_banner(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.is_busy {
+            return None;
+        }
+        let target = self
+            .busy_filename
+            .clone()
+            .unwrap_or_else(|| "document".to_string());
+        Some(
+            div()
+                .w_full()
+                .px_4()
+                .py_2()
+                .bg(p.accent)
+                .text_color(p.accent_text)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(format!(
+                    "⏳ Running offline Document Checks & processing {target}... (UI remains responsive)"
+                ))
+                .child(
+                    div()
+                        .id("workspace-cancel-busy")
+                        .px_3()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(p.accent_text)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.active_check_id = app.active_check_id.wrapping_add(1);
+                            app.is_busy = false;
+                            app.busy_filename = None;
+                            app.status_message = Some("Cancelled current operation.".to_string());
+                            cx.notify();
+                        }))
+                        .child("Cancel"),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_first_launch(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
