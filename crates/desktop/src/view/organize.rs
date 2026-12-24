@@ -7,9 +7,11 @@ use gpui::{
 use std::path::{Path, PathBuf};
 use tss_checks::{DocumentChecker, OneTimeConfirmation};
 use tss_core::ActionKind;
+use tss_core::protection::SignedInputConfirmation;
 use tss_engines::{DefaultPdfEngine, PageRef, PdfEngine};
 use tss_i18n::{TextKey, t};
 use tss_ui::{AppScreen, OrganizeMode};
+use tss_workflows::WorkflowError;
 use tss_workflows::organize::{
     compute_split_ranges, run_extract_pages, run_remove_pages, run_reorder_pages, run_split_pdf,
 };
@@ -53,6 +55,8 @@ impl TssDesktopApp {
         let db_path = self.data_dir.join("catalog.sqlite");
         let scanner = self.scanner();
         let temp_store = self.temp_store.clone();
+        let signed_conf = self.confirmed_signed_input.clone();
+        let prot_choice = self.protected_copy_choice();
         let bg = cx.background_executor().clone();
 
         cx.spawn(async move |this, cx| {
@@ -69,9 +73,9 @@ impl TssDesktopApp {
                         &src,
                         &bounds,
                         None,
-                        None,
+                        signed_conf.as_ref(),
                         false,
-                        None,
+                        prot_choice.as_ref(),
                     )
                 })
                 .await;
@@ -81,11 +85,26 @@ impl TssDesktopApp {
                 app.busy_filename = None;
                 match outcome {
                     Ok(split) => {
+                        app.confirmed_signed_input = None;
+                        app.pending_signed_confirmation = None;
                         let count = split.parts.len();
                         app.prepared_split = Some(split);
                         app.status_message = Some(format!(
                             "Prepared {count} split parts. Save individual parts or Save remaining."
                         ));
+                    }
+                    Err(WorkflowError::SignedInputConfirmationRequired {
+                        signed_paths,
+                        action,
+                    }) => {
+                        app.pending_signed_confirmation = Some(SignedInputConfirmation {
+                            confirmed_paths: signed_paths,
+                            action_label: action,
+                        });
+                        app.status_message = Some(
+                            "Digital signature detected. Confirm creating an unsigned copy above."
+                                .to_string(),
+                        );
                     }
                     Err(e) => app.status_message = Some(format!("Split failed: {e}")),
                 }
@@ -121,6 +140,8 @@ impl TssDesktopApp {
         let db_path = self.data_dir.join("catalog.sqlite");
         let scanner = self.scanner();
         let temp_store = self.temp_store.clone();
+        let signed_conf = self.confirmed_signed_input.clone();
+        let prot_choice = self.protected_copy_choice();
         let bg = cx.background_executor().clone();
 
         cx.spawn(async move |this, cx| {
@@ -138,7 +159,7 @@ impl TssDesktopApp {
                             &src,
                             &pages,
                             None,
-                            None,
+                            signed_conf.as_ref(),
                         ),
                         OrganizeMode::Extract => run_extract_pages(
                             cat.as_mut(),
@@ -148,9 +169,9 @@ impl TssDesktopApp {
                             &src,
                             &pages,
                             None,
-                            None,
+                            signed_conf.as_ref(),
                             false,
-                            None,
+                            prot_choice.as_ref(),
                         ),
                         OrganizeMode::Reorder => run_reorder_pages(
                             cat.as_mut(),
@@ -160,7 +181,7 @@ impl TssDesktopApp {
                             std::slice::from_ref(&src),
                             &reorder_plan,
                             &[],
-                            None,
+                            signed_conf.as_ref(),
                         ),
                         _ => unreachable!(),
                     }
@@ -172,10 +193,25 @@ impl TssDesktopApp {
                 app.busy_filename = None;
                 match outcome {
                     Ok(out) => {
+                        app.confirmed_signed_input = None;
+                        app.pending_signed_confirmation = None;
                         let p_count = out.page_count;
                         app.prepared_single = Some(out);
                         app.status_message =
                             Some(format!("Prepared output ({p_count} pages). Click Save As."));
+                    }
+                    Err(WorkflowError::SignedInputConfirmationRequired {
+                        signed_paths,
+                        action,
+                    }) => {
+                        app.pending_signed_confirmation = Some(SignedInputConfirmation {
+                            confirmed_paths: signed_paths,
+                            action_label: action,
+                        });
+                        app.status_message = Some(
+                            "Digital signature detected. Confirm creating an unsigned copy above."
+                                .to_string(),
+                        );
                     }
                     Err(e) => app.status_message = Some(format!("Organize failed: {e}")),
                 }
@@ -367,6 +403,7 @@ impl TssDesktopApp {
             .text_color(p.text)
             .child(header)
             .children(self.render_workspace_busy_banner(p, cx))
+            .children(self.render_signed_confirmation_banner(p, cx))
             .child(body)
     }
 

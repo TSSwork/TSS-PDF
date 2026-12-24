@@ -57,6 +57,8 @@ impl TssDesktopApp {
         let pdf_to_jpg_mode = self.pdf_to_jpg_mode;
         let excel_fit_to_width = self.excel_fit_to_width;
         let pptx_mode = self.pptx_mode;
+        let signed_conf = self.confirmed_signed_input.clone();
+        let prot_choice = self.protected_copy_choice();
         let bg = cx.background_executor().clone();
 
         cx.spawn(async move |this, cx| {
@@ -208,9 +210,9 @@ impl TssDesktopApp {
                                 &first,
                                 PdfAProfile::PdfA2b,
                                 None,
-                                None,
+                                signed_conf.as_ref(),
                                 false,
-                                None,
+                                prot_choice.as_ref(),
                             ) {
                                 Ok(PdfAOutcome::AlreadyConforms { output, .. })
                                 | Ok(PdfAOutcome::ValidationPassed { output, .. }) => {
@@ -549,6 +551,7 @@ impl TssDesktopApp {
             .text_color(p.text)
             .child(header)
             .children(self.render_workspace_busy_banner(p, cx))
+            .children(self.render_signed_confirmation_banner(p, cx))
             .child(
                 div()
                     .flex_1()

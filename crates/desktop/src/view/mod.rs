@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tss_catalog::{Catalog, DocumentRecord, SourceRecord};
 use tss_checks::{ClamScanAdapter, DocumentChecker, OneTimeConfirmation};
+use tss_core::protection::{ProtectedCopyChoice, SignedInputConfirmation};
 use tss_core::{ActionKind, CheckStatus, DocumentFormat, JobTempDir, TempJobStore};
 use tss_engines::conversions::{JpgToPdfMode, PdfToJpgMode, PptxExportMode};
 use tss_engines::ocr::OcrLanguagePackManager;
@@ -83,6 +84,9 @@ pub struct TssDesktopApp {
     pub(crate) cached_engines: CachedEngineStatus,
     pub(crate) status_message: Option<String>,
     pub(crate) pending_confirmation: Option<(PathBuf, String, ActionKind)>,
+    pub(crate) pending_signed_confirmation: Option<SignedInputConfirmation>,
+    pub(crate) confirmed_signed_input: Option<SignedInputConfirmation>,
+    pub(crate) allow_unprotected_copy: bool,
     pub(crate) reader: Option<ReaderSession>,
     pub(crate) reader_preview_dir: Option<JobTempDir>,
     pub(crate) reader_preview_png: Option<PathBuf>,
@@ -170,6 +174,9 @@ impl TssDesktopApp {
             cached_engines: CachedEngineStatus::default(),
             status_message: None,
             pending_confirmation: None,
+            pending_signed_confirmation: None,
+            confirmed_signed_input: None,
+            allow_unprotected_copy: false,
             reader: None,
             reader_preview_dir: None,
             reader_preview_png: None,
@@ -1047,6 +1054,87 @@ impl TssDesktopApp {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn protected_copy_choice(&self) -> Option<ProtectedCopyChoice> {
+        self.allow_unprotected_copy
+            .then_some(ProtectedCopyChoice::SaveWithoutPassword {
+                explicit_confirmation: true,
+            })
+    }
+
+    pub(crate) fn render_signed_confirmation_banner(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let pending = self.pending_signed_confirmation.as_ref()?;
+        let names = pending
+            .confirmed_paths
+            .iter()
+            .map(|f| file_label(f))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let confirm_payload = pending.clone();
+        Some(
+            div()
+                .w_full()
+                .px_4()
+                .py_2()
+                .bg(p.warning)
+                .text_color(p.accent_text)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(format!(
+                    "⚠ Digital signature detected in {names}. Continuing will create a separate unsigned copy (original remains untouched)."
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("signed-confirm-btn")
+                                .px_3()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(p.surface)
+                                .text_color(p.text)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.confirmed_signed_input = Some(confirm_payload.clone());
+                                    app.pending_signed_confirmation = None;
+                                    app.status_message = Some(
+                                        "Unsigned copy confirmed. Click the action button again to proceed."
+                                            .to_string(),
+                                    );
+                                    cx.notify();
+                                }))
+                                .child("Confirm unsigned copy"),
+                        )
+                        .child(
+                            div()
+                                .id("signed-cancel-btn")
+                                .px_3()
+                                .py_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(p.accent_text)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.pending_signed_confirmation = None;
+                                    app.confirmed_signed_input = None;
+                                    app.status_message =
+                                        Some("Cancelled — signed original untouched.".to_string());
+                                    cx.notify();
+                                }))
+                                .child("Cancel"),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn render_workspace_busy_banner(
