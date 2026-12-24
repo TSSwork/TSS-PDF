@@ -1,15 +1,15 @@
 use super::{TssDesktopApp, file_label};
 use crate::theme::Palette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
 use std::path::{Path, PathBuf};
 use tss_checks::DocumentChecker;
 use tss_engines::DefaultPdfEngine;
 use tss_engines::ocr::TesseractAdapter;
 use tss_i18n::{TextKey, t};
-use tss_ui::{AppScreen, OptimizeMode};
+use tss_ui::{AppScreen, LayoutMode, OptimizeMode};
 use tss_workflows::ocr::{OcrSession, PageOcrState};
 use tss_workflows::optimize::{CompressOutcome, RepairOutcome, run_compress_pdf, run_repair_pdf};
 
@@ -29,6 +29,8 @@ impl TssDesktopApp {
                     app.optimize_source = Some(path);
                     app.optimize_result_summary = None;
                     app.ocr_session = None;
+                    app.ocr_selected_page = 1;
+                    app.refresh_ocr_preview();
                     cx.notify();
                 });
             }
@@ -178,6 +180,7 @@ impl TssDesktopApp {
         }
         self.ocr_selected_page = 1;
         self.ocr_session = Some(session);
+        self.refresh_ocr_preview();
     }
 
     fn prompt_save_ocr_pdf(&mut self, cx: &mut Context<Self>) {
@@ -434,6 +437,46 @@ impl TssDesktopApp {
                     })
                     .unwrap_or_else(|| "Run OCR to see recognized text.".to_string());
 
+                let is_compact = self.controller.layout == LayoutMode::CompactDrawer;
+                let source_pane = div()
+                    .flex_1()
+                    .p_4()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_xs().text_color(p.text_muted).child(format!(
+                        "Source page · {} (page {})",
+                        src_label, self.ocr_selected_page
+                    )))
+                    .child(if let Some(png) = self.ocr_preview_png.clone() {
+                        img(png)
+                            .max_w(px(520.0))
+                            .max_h(px(620.0))
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_sm()
+                            .text_color(p.text_muted)
+                            .child("Select a PDF and run OCR to preview the source page.")
+                            .into_any_element()
+                    });
+
+                let result_pane = div()
+                    .id("ocr-text-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface)
+                    .child(recognized_text);
+
                 div()
                     .flex_1()
                     .p_4()
@@ -444,64 +487,81 @@ impl TssDesktopApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child("Languages:")
-                            .children(["eng", "sin", "tam"].iter().enumerate().map(|(i, code)| {
-                                let code_str = (*code).to_string();
-                                let sel = self.ocr_languages.contains(*code);
-                                let inst = installed.contains(*code);
+                            .justify_between()
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("ocr-lang-{i}")))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child("Languages:")
+                                    .children(["eng", "sin", "tam"].iter().enumerate().map(
+                                        |(i, code)| {
+                                            let code_str = (*code).to_string();
+                                            let sel = self.ocr_languages.contains(*code);
+                                            let inst = installed.contains(*code);
+                                            div()
+                                                .id(SharedString::from(format!("ocr-lang-{i}")))
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_sm()
+                                                .border_1()
+                                                .border_color(if sel { p.accent } else { p.border })
+                                                .bg(if sel { p.accent } else { p.surface })
+                                                .text_color(if sel {
+                                                    p.accent_text
+                                                } else {
+                                                    p.text
+                                                })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    if !app.ocr_languages.remove(&code_str) {
+                                                        app.ocr_languages.insert(code_str.clone());
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(format!(
+                                                    "{code} ({})",
+                                                    if inst { "installed" } else { "missing" }
+                                                ))
+                                        },
+                                    )),
+                            )
+                            .children(is_compact.then(|| {
+                                div()
+                                    .id("ocr-compact-toggle")
                                     .px_3()
                                     .py_1()
                                     .rounded_sm()
                                     .border_1()
-                                    .border_color(if sel { p.accent } else { p.border })
-                                    .bg(if sel { p.accent } else { p.surface })
-                                    .text_color(if sel { p.accent_text } else { p.text })
+                                    .border_color(p.border)
+                                    .bg(p.surface)
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if !app.ocr_languages.remove(&code_str) {
-                                            app.ocr_languages.insert(code_str.clone());
-                                        }
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        app.ocr_compact_show_result = !app.ocr_compact_show_result;
                                         cx.notify();
                                     }))
-                                    .child(format!(
-                                        "{code} ({})",
-                                        if inst { "installed" } else { "missing" }
-                                    ))
+                                    .child(if self.ocr_compact_show_result {
+                                        "Show Source"
+                                    } else {
+                                        "Show Result"
+                                    })
                             })),
                     )
-                    .child(
+                    .child(if is_compact {
+                        if self.ocr_compact_show_result {
+                            div().flex_1().flex().child(result_pane)
+                        } else {
+                            div().flex_1().flex().child(source_pane)
+                        }
+                    } else {
                         div()
                             .flex_1()
                             .flex()
                             .flex_row()
                             .gap_4()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .p_4()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .bg(p.surface)
-                                    .child(format!(
-                                        "Source page · {} (page {})",
-                                        src_label, self.ocr_selected_page
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .p_4()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .bg(p.surface)
-                                    .child(recognized_text),
-                            ),
-                    )
+                            .child(source_pane)
+                            .child(result_pane)
+                    })
                     .child(
                         div()
                             .flex()
@@ -524,6 +584,7 @@ impl TssDesktopApp {
                                             .on_click(cx.listener(|app, _, _, cx| {
                                                 app.ocr_selected_page =
                                                     app.ocr_selected_page.saturating_sub(1).max(1);
+                                                app.refresh_ocr_preview();
                                                 cx.notify();
                                             }))
                                             .child("‹ Prev page"),
@@ -546,6 +607,7 @@ impl TssDesktopApp {
                                                     .max(1);
                                                 app.ocr_selected_page =
                                                     (app.ocr_selected_page + 1).min(max_p);
+                                                app.refresh_ocr_preview();
                                                 cx.notify();
                                             }))
                                             .child("Next page ›"),

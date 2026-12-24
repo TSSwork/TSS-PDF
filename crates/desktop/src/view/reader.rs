@@ -6,7 +6,7 @@ use gpui::{
 };
 use tss_i18n::{TextKey, t};
 use tss_ui::{AppScreen, OptimizeMode};
-use tss_workflows::reader::PrintScope;
+use tss_workflows::reader::{FindResult, PrintScope};
 
 impl TssDesktopApp {
     pub(crate) fn render_reader(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -25,6 +25,35 @@ impl TssDesktopApp {
                 r.has_searchable_text(),
             ),
             None => (String::new(), None, 1, 1, 100, String::new(), true),
+        };
+
+        let find_status = if self.reader_find_query.is_empty() {
+            format!("🔍 {} (type to search)", t(lang, TextKey::FindInDocument))
+        } else if let Some(r) = self.reader.as_ref() {
+            match r.find(&self.reader_find_query) {
+                FindResult::Matches(m) => {
+                    let idx = self.reader_find_index % m.len();
+                    format!(
+                        "🔍 '{}' · Match {} of {} (p.{})",
+                        self.reader_find_query,
+                        idx + 1,
+                        m.len(),
+                        m[idx].page
+                    )
+                }
+                FindResult::NoMatches => {
+                    format!(
+                        "🔍 '{}' · {}",
+                        self.reader_find_query,
+                        t(lang, TextKey::NoMatchesFound)
+                    )
+                }
+                FindResult::ImageOnlySuggestOcr => {
+                    format!("🔍 {}", t(lang, TextKey::NoSearchableTextRunOcr))
+                }
+            }
+        } else {
+            String::new()
         };
 
         div()
@@ -60,12 +89,46 @@ impl TssDesktopApp {
                                     d.cleanup();
                                 }
                                 app.reader_preview_png = None;
+                                app.reader_find_query.clear();
                                 app.controller.screen = AppScreen::Library;
                                 cx.notify();
                             }))
                             .child(format!("‹ {}", t(lang, TextKey::BackToLibrary))),
                     )
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
+                            .child(
+                                div()
+                                    .id("reader-find-next")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.bg)
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        if let Some(r) = app.reader.as_mut()
+                                            && !app.reader_find_query.is_empty()
+                                            && let FindResult::Matches(m) =
+                                                r.find(&app.reader_find_query)
+                                        {
+                                            app.reader_find_index =
+                                                (app.reader_find_index + 1) % m.len();
+                                            let target_page = m[app.reader_find_index].page;
+                                            r.go_to_page(target_page);
+                                            app.refresh_reader_preview();
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(find_status),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()

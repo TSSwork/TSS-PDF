@@ -8,8 +8,9 @@ mod settings;
 use crate::theme::Palette;
 use directories::ProjectDirs;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    rgb,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,7 @@ pub(crate) enum SortColumn {
 }
 
 pub struct TssDesktopApp {
+    pub(crate) focus_handle: FocusHandle,
     pub(crate) data_dir: PathBuf,
     pub(crate) controller: AppController,
     pub(crate) catalog: Catalog,
@@ -54,6 +56,11 @@ pub struct TssDesktopApp {
     pub(crate) active_source_filter: Option<PathBuf>,
     pub(crate) active_format_filter: Option<DocumentFormat>,
     pub(crate) active_tag_filter: Option<String>,
+    pub(crate) search_query: String,
+    pub(crate) search_focused: bool,
+    pub(crate) reader_find_query: String,
+    pub(crate) reader_find_index: usize,
+    pub(crate) settings_search_query: String,
     pub(crate) sort_column: SortColumn,
     pub(crate) sort_ascending: bool,
     pub(crate) view_mode: LibraryViewMode,
@@ -77,6 +84,9 @@ pub struct TssDesktopApp {
     pub(crate) ocr_session: Option<OcrSession>,
     pub(crate) ocr_selected_page: usize,
     pub(crate) ocr_languages: BTreeSet<String>,
+    pub(crate) ocr_preview_dir: Option<JobTempDir>,
+    pub(crate) ocr_preview_png: Option<PathBuf>,
+    pub(crate) ocr_compact_show_result: bool,
     // Convert state (all 10 routes)
     pub(crate) convert_inputs: Vec<PathBuf>,
     pub(crate) convert_html_assets: Vec<PathBuf>,
@@ -92,7 +102,8 @@ pub struct TssDesktopApp {
 }
 
 impl TssDesktopApp {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
         let data_dir = ProjectDirs::from("org", "tsswork", "TSS-PDF")
             .map(|p| p.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".tss-pdf-data"));
@@ -116,6 +127,7 @@ impl TssDesktopApp {
         controller.documents = documents;
 
         Self {
+            focus_handle,
             data_dir,
             controller,
             catalog,
@@ -125,6 +137,11 @@ impl TssDesktopApp {
             active_source_filter: None,
             active_format_filter: None,
             active_tag_filter: None,
+            search_query: String::new(),
+            search_focused: false,
+            reader_find_query: String::new(),
+            reader_find_index: 0,
+            settings_search_query: String::new(),
             sort_column: SortColumn::Name,
             sort_ascending: true,
             view_mode,
@@ -146,6 +163,9 @@ impl TssDesktopApp {
             ocr_session: None,
             ocr_selected_page: 1,
             ocr_languages,
+            ocr_preview_dir: None,
+            ocr_preview_png: None,
+            ocr_compact_show_result: false,
             convert_inputs: Vec::new(),
             convert_html_assets: Vec::new(),
             excel_fit_to_width: false,
@@ -215,6 +235,10 @@ impl TssDesktopApp {
                 {
                     return false;
                 }
+                let q = self.search_query.trim().to_lowercase();
+                if !q.is_empty() && !doc.name.to_lowercase().contains(&q) {
+                    return false;
+                }
                 true
             })
             .cloned()
@@ -256,6 +280,170 @@ impl TssDesktopApp {
             {
                 self.reader_preview_png = Some(png);
             }
+        }
+    }
+
+    pub(crate) fn refresh_ocr_preview(&mut self) {
+        self.ocr_preview_png = None;
+        let pdf_path = self
+            .ocr_session
+            .as_ref()
+            .map(|s| s.snapshot_path.clone())
+            .or_else(|| self.optimize_source.clone());
+        let Some(pdf_path) = pdf_path else {
+            return;
+        };
+        if self.ocr_preview_dir.is_none() {
+            self.ocr_preview_dir = self.temp_store.create_job_dir("ocr-png").ok();
+        }
+        if let Some(dir) = self.ocr_preview_dir.as_ref()
+            && let Ok(Some(png)) =
+                render_pdf_page_png(&pdf_path, self.ocr_selected_page, 144, &dir.path)
+        {
+            self.ocr_preview_png = Some(png);
+        }
+    }
+
+    pub(crate) fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ch = event.keystroke.key_char.as_deref();
+
+        match self.controller.screen {
+            AppScreen::Library => {
+                if self.search_focused {
+                    match key {
+                        "backspace" => {
+                            self.search_query.pop();
+                        }
+                        "escape" | "enter" => {
+                            self.search_focused = false;
+                        }
+                        _ => {
+                            if let Some(s) = ch
+                                && !event.keystroke.modifiers.control
+                                && !event.keystroke.modifiers.platform
+                            {
+                                self.search_query.push_str(s);
+                            }
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                let docs = self.filtered_documents();
+                match key {
+                    "down" => {
+                        if !docs.is_empty() {
+                            let next = self
+                                .controller
+                                .library
+                                .active_row
+                                .as_ref()
+                                .and_then(|cur| docs.iter().position(|d| &d.path == cur))
+                                .map(|i| (i + 1).min(docs.len() - 1))
+                                .unwrap_or(0);
+                            self.controller.library.active_row = Some(docs[next].path.clone());
+                            cx.notify();
+                        }
+                    }
+                    "up" => {
+                        if !docs.is_empty() {
+                            let prev = self
+                                .controller
+                                .library
+                                .active_row
+                                .as_ref()
+                                .and_then(|cur| docs.iter().position(|d| &d.path == cur))
+                                .map(|i| i.saturating_sub(1))
+                                .unwrap_or(0);
+                            self.controller.library.active_row = Some(docs[prev].path.clone());
+                            cx.notify();
+                        }
+                    }
+                    "space" | "enter" => {
+                        if let Some(path) = self.controller.library.active_row.clone() {
+                            self.open_in_reader(&path, None);
+                            cx.notify();
+                        }
+                    }
+                    "/" => {
+                        self.search_focused = true;
+                        cx.notify();
+                    }
+                    "escape" => {
+                        if !self.search_query.is_empty() {
+                            self.search_query.clear();
+                        } else if self.controller.layout == LayoutMode::CompactDrawer {
+                            self.controller.details_drawer_open = false;
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }
+            AppScreen::Reader => match key {
+                "backspace" => {
+                    self.reader_find_query.pop();
+                    self.reader_find_index = 0;
+                    cx.notify();
+                }
+                "escape" => {
+                    self.reader_find_query.clear();
+                    self.reader_find_index = 0;
+                    cx.notify();
+                }
+                "right" => {
+                    if let Some(r) = self.reader.as_mut() {
+                        let next = (r.current_page + 1).min(r.page_count);
+                        r.go_to_page(next);
+                    }
+                    self.refresh_reader_preview();
+                    cx.notify();
+                }
+                "left" => {
+                    if let Some(r) = self.reader.as_mut() {
+                        let prev = r.current_page.saturating_sub(1).max(1);
+                        r.go_to_page(prev);
+                    }
+                    self.refresh_reader_preview();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(s) = ch
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                    {
+                        self.reader_find_query.push_str(s);
+                        self.reader_find_index = 0;
+                        cx.notify();
+                    }
+                }
+            },
+            AppScreen::Settings(_) => match key {
+                "backspace" => {
+                    self.settings_search_query.pop();
+                    cx.notify();
+                }
+                "escape" => {
+                    self.settings_search_query.clear();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(s) = ch
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                    {
+                        self.settings_search_query.push_str(s);
+                        cx.notify();
+                    }
+                }
+            },
+            _ => {}
         }
     }
 
@@ -568,6 +756,33 @@ impl TssDesktopApp {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(
+                        div()
+                            .id("lib-search-box")
+                            .w(px(230.0))
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if self.search_focused {
+                                p.accent
+                            } else {
+                                p.border
+                            })
+                            .bg(p.bg)
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.search_focused = true;
+                                app.focus_handle.focus(window, cx);
+                                cx.notify();
+                            }))
+                            .child(if self.search_query.is_empty() {
+                                format!("🔍 Search in {scope_label} (/)")
+                            } else {
+                                format!("🔍 {}|", self.search_query)
+                            }),
+                    )
                     .child(
                         div()
                             .id("toggle-view-mode")
@@ -1411,7 +1626,7 @@ impl Render for TssDesktopApp {
         }
 
         let palette = Palette::for_theme(self.controller.settings.appearance.theme);
-        match self.controller.screen {
+        let content = match self.controller.screen {
             AppScreen::FirstLaunchLanguagePicker => {
                 self.render_first_launch(palette, cx).into_any_element()
             }
@@ -1428,6 +1643,12 @@ impl Render for TssDesktopApp {
                 .into_any_element(),
             AppScreen::PhoneReceive => self.render_phone_receive(palette, cx).into_any_element(),
             AppScreen::Settings(cat) => self.render_settings(cat, palette, cx).into_any_element(),
-        }
+        };
+
+        div()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(content)
     }
 }

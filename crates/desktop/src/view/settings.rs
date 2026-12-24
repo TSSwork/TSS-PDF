@@ -8,7 +8,7 @@ use tss_checks::MalwareScanner;
 use tss_checks::definitions::import_clamav_definition;
 use tss_core::DocumentFormat;
 use tss_i18n::{Language, TextKey, t};
-use tss_settings::{ListDensity, SettingsCategory, TextSize, ThemeMode};
+use tss_settings::{ListDensity, SettingsCategory, TextSize, ThemeMode, search_settings};
 use tss_ui::AppScreen;
 
 impl TssDesktopApp {
@@ -145,6 +145,47 @@ impl TssDesktopApp {
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .mb_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.surface)
+                                    .text_xs()
+                                    .child(if self.settings_search_query.is_empty() {
+                                        "🔍 Type to search settings...".to_string()
+                                    } else {
+                                        format!("🔍 {}|", self.settings_search_query)
+                                    }),
+                            )
+                            .children(
+                                search_settings(&self.settings_search_query, lang)
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, hit)| {
+                                        let target_cat = hit.category;
+                                        div()
+                                            .id(SharedString::from(format!("set-hit-{i}")))
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_sm()
+                                            .bg(p.surface_hover)
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.controller.screen =
+                                                    AppScreen::Settings(target_cat);
+                                                cx.notify();
+                                            }))
+                                            .child(format!(
+                                                "→ {} ({})",
+                                                hit.label, hit.category_label
+                                            ))
+                                    }),
+                            )
                             .children(categories.iter().enumerate().map(|(i, (cat, key))| {
                                 let cat = *cat;
                                 let selected = cat == category;

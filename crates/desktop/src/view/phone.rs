@@ -4,8 +4,10 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, px,
 };
+use std::path::PathBuf;
+use tss_checks::DocumentChecker;
 use tss_i18n::{TextKey, t};
-use tss_ui::AppScreen;
+use tss_ui::{AppScreen, OrganizeMode};
 use tss_workflows::phone::{PhoneReceiveSession, PhoneSessionState};
 
 impl TssDesktopApp {
@@ -70,6 +72,11 @@ impl TssDesktopApp {
                 PhoneSessionState::Expired => "Expired".to_string(),
             })
             .unwrap_or_else(|| "Inactive".to_string());
+
+        let staged_path = self.phone_session.as_ref().and_then(|s| match s.state() {
+            PhoneSessionState::ReceivedAndStaged { staged_path, .. } => Some(staged_path),
+            _ => None,
+        });
 
         div()
             .size_full()
@@ -179,7 +186,85 @@ impl TssDesktopApp {
                                         app.prompt_add_files_for_merge(cx);
                                     }))
                                     .child(t(lang, TextKey::PhoneUseCableOrLocalImport)),
-                            ),
+                            )
+                            .children(staged_path.clone().map(|staged| {
+                                div()
+                                    .id("phone-open-organize")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(p.surface)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.open_organize_single(OrganizeMode::Split, &staged);
+                                        cx.notify();
+                                    }))
+                                    .child(t(lang, TextKey::PhoneOpenInOrganize))
+                            }))
+                            .children(staged_path.is_some().then(|| {
+                                div()
+                                    .id("phone-add-library")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(p.success)
+                                    .text_color(p.accent_text)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        let dir = app
+                                            .sources
+                                            .first()
+                                            .map(|s| s.root_path.clone())
+                                            .unwrap_or_else(|| PathBuf::from("."));
+                                        let rx =
+                                            cx.prompt_for_new_path(&dir, Some("phone-received.pdf"));
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(dest))) = rx.await {
+                                                let _ = this.update(cx, |app, cx| {
+                                                    let checker = DocumentChecker::new(
+                                                        app.scanner(),
+                                                        app.temp_store.clone(),
+                                                    );
+                                                    let res = app.phone_session.as_ref().map(|s| {
+                                                        s.add_to_library(
+                                                            Some(&mut app.catalog),
+                                                            &checker,
+                                                            &dest,
+                                                        )
+                                                    });
+                                                    match res {
+                                                        Some(Ok(())) => {
+                                                            if let Some(parent) = dest.parent() {
+                                                                let _ = app
+                                                                    .controller
+                                                                    .refresh_location(
+                                                                        &mut app.catalog,
+                                                                        parent,
+                                                                    );
+                                                            }
+                                                            app.reload_catalog_state();
+                                                            app.phone_status = Some(format!(
+                                                                "Added to library: {}",
+                                                                dest.display()
+                                                            ));
+                                                        }
+                                                        Some(Err(e)) => {
+                                                            app.phone_status = Some(format!(
+                                                                "Cannot add to library: {e}"
+                                                            ));
+                                                        }
+                                                        None => {}
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child(t(lang, TextKey::PhoneAddToLibrary))
+                            })),
                     )
                     .children(self.phone_status.clone().map(|m| div().text_sm().child(m))),
             )
