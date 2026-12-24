@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/i18n",
+    "crates/settings",
     "crates/catalog",
     "crates/checks",
     "crates/engines",
@@ -19,6 +21,8 @@ publish = false
 
 [workspace.dependencies]
 tss-core = { path = "crates/core" }
+tss-i18n = { path = "crates/i18n" }
+tss-settings = { path = "crates/settings" }
 tss-catalog = { path = "crates/catalog" }
 tss-checks = { path = "crates/checks" }
 tss-engines = { path = "crates/engines" }

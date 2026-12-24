@@ -1,3 +1,7 @@
+pub mod excel;
+pub mod ocr;
+pub mod reader;
+
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tss_catalog::Catalog;
@@ -29,6 +33,20 @@ pub enum WorkflowError {
     UnsupportedInput { path: PathBuf, reason: String },
     #[error("no prepared output available to save")]
     NoPreparedOutput,
+    #[error("invalid page range {start}..={end} for {page_count}-page document")]
+    InvalidPageRange {
+        start: usize,
+        end: usize,
+        page_count: usize,
+    },
+    #[error("missing OCR language packs: {0:?}")]
+    MissingOcrPacks(Vec<String>),
+    #[error("no new OCR text recognized; cannot create a new searchable PDF")]
+    NoNewOcrText,
+    #[error(
+        "some selected pages did not complete OCR; explicit partial save confirmation required"
+    )]
+    PartialOcrConfirmationRequired,
 }
 
 #[derive(Debug)]

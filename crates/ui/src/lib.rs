@@ -4,12 +4,37 @@ use tss_catalog::{Catalog, DiscoveryOptions, DocumentRecord};
 use tss_checks::{DocumentChecker, MalwareScanner, OneTimeConfirmation};
 use tss_core::TempJobStore;
 use tss_engines::PdfEngine;
+use tss_i18n::{Language, TextKey, t};
+use tss_settings::{Settings, SettingsCategory};
 use tss_workflows::{MergeSession, PreparedMerge, WorkflowError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutMode {
+    /// Wide layout (e.g. 1366x768): docked 220px sidebar + 300px Details inspector.
+    WideDocked,
+    /// Compact layout (e.g. 1024x768): 180px sidebar + Details drawer closed by default.
+    CompactDrawer,
+}
+
+impl LayoutMode {
+    pub fn from_available_width(width_px: u32) -> Self {
+        if width_px >= 1200 {
+            Self::WideDocked
+        } else {
+            Self::CompactDrawer
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppScreen {
+    FirstLaunchLanguagePicker,
     Library,
+    Reader,
     MergeWorkspace,
+    OcrWorkspace,
+    ExcelToPdfWorkspace,
+    Settings(SettingsCategory),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -22,6 +47,9 @@ pub struct LibraryContext {
 
 pub struct AppController {
     pub screen: AppScreen,
+    pub layout: LayoutMode,
+    pub details_drawer_open: bool,
+    pub settings: Settings,
     pub library: LibraryContext,
     pub merge_session: Option<MergeSession>,
     pub prepared_merge: Option<PreparedMerge>,
@@ -33,12 +61,66 @@ impl AppController {
     pub fn new() -> Self {
         Self {
             screen: AppScreen::Library,
+            layout: LayoutMode::WideDocked,
+            details_drawer_open: true,
+            settings: Settings::default(),
             library: LibraryContext::default(),
             merge_session: None,
             prepared_merge: None,
             documents: Vec::new(),
             discovery_options: DiscoveryOptions::default(),
         }
+    }
+
+    pub fn from_settings(settings: Settings, width_px: u32) -> Self {
+        let layout = LayoutMode::from_available_width(width_px);
+        let screen = if settings.first_launch_completed {
+            AppScreen::Library
+        } else {
+            AppScreen::FirstLaunchLanguagePicker
+        };
+        let details_drawer_open = layout == LayoutMode::WideDocked && settings.show_details_pane;
+        Self {
+            screen,
+            layout,
+            details_drawer_open,
+            settings,
+            library: LibraryContext::default(),
+            merge_session: None,
+            prepared_merge: None,
+            documents: Vec::new(),
+            discovery_options: DiscoveryOptions::default(),
+        }
+    }
+
+    pub fn complete_first_launch(&mut self, language: Language) {
+        self.settings.language = language;
+        self.settings.first_launch_completed = true;
+        self.screen = AppScreen::Library;
+    }
+
+    pub fn label(&self, key: TextKey) -> &'static str {
+        t(self.settings.language, key)
+    }
+
+    pub fn resize_window(&mut self, width_px: u32) {
+        self.layout = LayoutMode::from_available_width(width_px);
+        if self.layout == LayoutMode::CompactDrawer {
+            self.details_drawer_open = false;
+        }
+    }
+
+    /// Returns `(total_checked, hidden_outside_current_view)`.
+    pub fn selection_summary(&self) -> (usize, usize) {
+        let visible: HashSet<&PathBuf> = self.documents.iter().map(|d| &d.path).collect();
+        let total = self.library.checked_files.len();
+        let hidden = self
+            .library
+            .checked_files
+            .iter()
+            .filter(|p| !visible.contains(p))
+            .count();
+        (total, hidden)
     }
 
     pub fn add_location(&mut self, catalog: &mut Catalog, folder: &Path) -> Result<(), String> {

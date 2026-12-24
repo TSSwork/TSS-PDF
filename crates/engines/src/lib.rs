@@ -1,3 +1,6 @@
+pub mod ocr;
+pub mod office;
+
 use lopdf::content::{Content, Operation};
 use lopdf::{Bookmark, Document, Object, ObjectId, Stream, dictionary};
 use std::collections::BTreeMap;

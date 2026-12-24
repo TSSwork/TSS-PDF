@@ -880,6 +880,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tss-i18n"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "tss-pdf"
 version = "0.1.0"
 dependencies = [
@@ -894,6 +901,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tss-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tss-core",
+ "tss-i18n",
+]
+
+[[package]]
 name = "tss-ui"
 version = "0.1.0"
 dependencies = [
@@ -905,6 +924,8 @@ dependencies = [
  "tss-checks",
  "tss-core",
  "tss-engines",
+ "tss-i18n",
+ "tss-settings",
  "tss-workflows",
  "uuid",
 ]
