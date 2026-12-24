@@ -384,3 +384,39 @@ pub fn attempt_repair_pdf(input: &Path, output: &Path) -> Result<Vec<String>, En
         .map_err(|e| EngineError::Pdf(format!("failed to write repaired copy: {e}")))?;
     Ok(warnings)
 }
+
+/// Renders a single 1-based PDF page to a PNG file using `pdftoppm` for visual Reader / OCR preview.
+/// Returns `Ok(Some(png_path))` when `pdftoppm` succeeds, or `Ok(None)` if `pdftoppm` is unavailable.
+pub fn render_pdf_page_png(
+    pdf_path: &Path,
+    page_number: usize,
+    dpi: u32,
+    out_dir: &Path,
+) -> Result<Option<PathBuf>, EngineError> {
+    std::fs::create_dir_all(out_dir)?;
+    let prefix = out_dir.join(format!("preview-p{page_number}"));
+    let p_str = page_number.to_string();
+    let dpi_str = dpi.to_string();
+    let out = match Command::new("pdftoppm")
+        .args(["-png", "-r", &dpi_str, "-f", &p_str, "-l", &p_str])
+        .arg(pdf_path)
+        .arg(&prefix)
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => return Ok(None),
+    };
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let expected_prefix = format!("preview-p{page_number}-");
+    let found = std::fs::read_dir(out_dir)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&expected_prefix) && n.ends_with(".png"))
+        });
+    Ok(found)
+}

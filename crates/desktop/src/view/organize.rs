@@ -567,6 +567,81 @@ impl TssDesktopApp {
                             .child("Save all / Save remaining")
                     })),
             )
+            .children(self.prepared_split.as_ref().map(|split| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(split.parts.iter().enumerate().map(|(idx, part)| {
+                        let part_num = part.part_number;
+                        let range_str = format!(
+                            "Part {} · pages {}–{} {}",
+                            part_num,
+                            part.start_page,
+                            part.end_page,
+                            if part.saved_to.is_some() {
+                                "(Saved ✓)"
+                            } else {
+                                ""
+                            }
+                        );
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(range_str)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("save-split-part-{idx}")))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(p.success)
+                                    .text_color(p.accent_text)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        let dir = app
+                                            .organize_source
+                                            .as_ref()
+                                            .and_then(|s| s.parent())
+                                            .map(Path::to_path_buf)
+                                            .unwrap_or_else(|| PathBuf::from("."));
+                                        let name = format!("split-part-{part_num:02}.pdf");
+                                        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(dest))) = rx.await {
+                                                let _ = this.update(cx, |app, cx| {
+                                                    if let Some(sp) = app.prepared_split.as_mut() {
+                                                        match sp.save_part(idx, &dest) {
+                                                            Ok(()) => {
+                                                                app.status_message = Some(format!(
+                                                                    "Saved Part {part_num} to {}",
+                                                                    dest.display()
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                app.status_message = Some(format!(
+                                                                    "Save failed: {e}"
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child(t(lang, TextKey::Save)),
+                            )
+                    }))
+            }))
             .children(
                 self.status_message
                     .clone()
@@ -664,6 +739,81 @@ impl TssDesktopApp {
                             .child(t(lang, TextKey::SaveAs))
                     })),
             )
+            .children(self.prepared_split.as_ref().map(|split| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(split.parts.iter().enumerate().map(|(idx, part)| {
+                        let part_num = part.part_number;
+                        let range_str = format!(
+                            "Part {} · pages {}–{} {}",
+                            part_num,
+                            part.start_page,
+                            part.end_page,
+                            if part.saved_to.is_some() {
+                                "(Saved ✓)"
+                            } else {
+                                ""
+                            }
+                        );
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(range_str)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("save-split-part-{idx}")))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(p.success)
+                                    .text_color(p.accent_text)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        let dir = app
+                                            .organize_source
+                                            .as_ref()
+                                            .and_then(|s| s.parent())
+                                            .map(Path::to_path_buf)
+                                            .unwrap_or_else(|| PathBuf::from("."));
+                                        let name = format!("split-part-{part_num:02}.pdf");
+                                        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(dest))) = rx.await {
+                                                let _ = this.update(cx, |app, cx| {
+                                                    if let Some(sp) = app.prepared_split.as_mut() {
+                                                        match sp.save_part(idx, &dest) {
+                                                            Ok(()) => {
+                                                                app.status_message = Some(format!(
+                                                                    "Saved Part {part_num} to {}",
+                                                                    dest.display()
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                app.status_message = Some(format!(
+                                                                    "Save failed: {e}"
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child(t(lang, TextKey::Save)),
+                            )
+                    }))
+            }))
             .children(
                 self.status_message
                     .clone()
@@ -758,6 +908,81 @@ impl TssDesktopApp {
                             .child(t(lang, TextKey::SaveAs))
                     })),
             )
+            .children(self.prepared_split.as_ref().map(|split| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(split.parts.iter().enumerate().map(|(idx, part)| {
+                        let part_num = part.part_number;
+                        let range_str = format!(
+                            "Part {} · pages {}–{} {}",
+                            part_num,
+                            part.start_page,
+                            part.end_page,
+                            if part.saved_to.is_some() {
+                                "(Saved ✓)"
+                            } else {
+                                ""
+                            }
+                        );
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(range_str)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("save-split-part-{idx}")))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(p.success)
+                                    .text_color(p.accent_text)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        let dir = app
+                                            .organize_source
+                                            .as_ref()
+                                            .and_then(|s| s.parent())
+                                            .map(Path::to_path_buf)
+                                            .unwrap_or_else(|| PathBuf::from("."));
+                                        let name = format!("split-part-{part_num:02}.pdf");
+                                        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(dest))) = rx.await {
+                                                let _ = this.update(cx, |app, cx| {
+                                                    if let Some(sp) = app.prepared_split.as_mut() {
+                                                        match sp.save_part(idx, &dest) {
+                                                            Ok(()) => {
+                                                                app.status_message = Some(format!(
+                                                                    "Saved Part {part_num} to {}",
+                                                                    dest.display()
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                app.status_message = Some(format!(
+                                                                    "Save failed: {e}"
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child(t(lang, TextKey::Save)),
+                            )
+                    }))
+            }))
             .children(
                 self.status_message
                     .clone()

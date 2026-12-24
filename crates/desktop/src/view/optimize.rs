@@ -514,6 +514,44 @@ impl TssDesktopApp {
                                     .gap_2()
                                     .child(
                                         div()
+                                            .id("ocr-prev-page")
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.ocr_selected_page =
+                                                    app.ocr_selected_page.saturating_sub(1).max(1);
+                                                cx.notify();
+                                            }))
+                                            .child("‹ Prev page"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("ocr-next-page")
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                let max_p = app
+                                                    .ocr_session
+                                                    .as_ref()
+                                                    .map(|s| s.page_count)
+                                                    .unwrap_or(1)
+                                                    .max(1);
+                                                app.ocr_selected_page =
+                                                    (app.ocr_selected_page + 1).min(max_p);
+                                                cx.notify();
+                                            }))
+                                            .child("Next page ›"),
+                                    )
+                                    .child(
+                                        div()
                                             .id("run-ocr-btn")
                                             .px_4()
                                             .py_2()

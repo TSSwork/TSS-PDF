@@ -238,6 +238,75 @@ impl TssDesktopApp {
                             }),
                         ),
                     )
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child("Text size"))
+                    .child(
+                        div().flex().gap_2().children(
+                            [
+                                (TextSize::FollowSystem, "Follow system"),
+                                (TextSize::Standard, "Standard"),
+                                (TextSize::Larger, "Larger"),
+                                (TextSize::ExtraLarge, "Extra Large"),
+                            ]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (sz, lbl))| {
+                                let sz = *sz;
+                                let sel = self.controller.settings.appearance.text_size == sz;
+                                div()
+                                    .id(SharedString::from(format!("txtsz-{i}")))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(if sel { p.accent } else { p.surface })
+                                    .text_color(if sel { p.accent_text } else { p.text })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.controller.settings.appearance.text_size = sz;
+                                        app.save_settings();
+                                        cx.notify();
+                                    }))
+                                    .child(*lbl)
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("List density"),
+                    )
+                    .child(
+                        div().flex().gap_2().children(
+                            [
+                                (ListDensity::Compact, "Compact"),
+                                (ListDensity::Standard, "Standard"),
+                                (ListDensity::Comfortable, "Comfortable"),
+                            ]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (dens, lbl))| {
+                                let dens = *dens;
+                                let sel = self.controller.settings.appearance.list_density == dens;
+                                div()
+                                    .id(SharedString::from(format!("dens-{i}")))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(if sel { p.accent } else { p.surface })
+                                    .text_color(if sel { p.accent_text } else { p.text })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.controller.settings.appearance.list_density = dens;
+                                        app.save_settings();
+                                        cx.notify();
+                                    }))
+                                    .child(*lbl)
+                            }),
+                        ),
+                    )
                     .child(
                         div()
                             .p_3()
@@ -247,7 +316,6 @@ impl TssDesktopApp {
                             .bg(p.surface)
                             .child("Live sample: Annual report.pdf · වාර්තාව.pdf · அறிக்கை.pdf"),
                     );
-                let _ = (TextSize::Standard, ListDensity::Standard);
             }
             SettingsCategory::Library => {
                 let all_formats = [

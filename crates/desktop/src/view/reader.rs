@@ -1,8 +1,8 @@
 use super::TssDesktopApp;
 use crate::theme::Palette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, px,
+    Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement,
+    Styled, StyledImage, div, img, px,
 };
 use tss_i18n::{TextKey, t};
 use tss_ui::{AppScreen, OptimizeMode};
@@ -56,6 +56,10 @@ impl TssDesktopApp {
                                 if let Some(r) = app.reader.take() {
                                     r.close();
                                 }
+                                if let Some(d) = app.reader_preview_dir.take() {
+                                    d.cleanup();
+                                }
+                                app.reader_preview_png = None;
                                 app.controller.screen = AppScreen::Library;
                                 cx.notify();
                             }))
@@ -65,7 +69,47 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap_2()
+                            .child(
+                                div()
+                                    .id("reader-zoom-out")
+                                    .px_2()
+                                    .py_1()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        if let Some(r) = app.reader.as_mut() {
+                                            let z = r.zoom_percent.saturating_sub(25);
+                                            r.set_zoom(z);
+                                        }
+                                        app.refresh_reader_preview();
+                                        cx.notify();
+                                    }))
+                                    .child("−"),
+                            )
+                            .child(div().text_xs().child(format!("{zoom}%")))
+                            .child(
+                                div()
+                                    .id("reader-zoom-in")
+                                    .px_2()
+                                    .py_1()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        if let Some(r) = app.reader.as_mut() {
+                                            let z = r.zoom_percent.saturating_add(25);
+                                            r.set_zoom(z);
+                                        }
+                                        app.refresh_reader_preview();
+                                        cx.notify();
+                                    }))
+                                    .child("+"),
+                            )
                             .child(
                                 div()
                                     .id("reader-prev")
@@ -80,16 +124,12 @@ impl TssDesktopApp {
                                             let prev = r.current_page.saturating_sub(1).max(1);
                                             r.go_to_page(prev);
                                         }
+                                        app.refresh_reader_preview();
                                         cx.notify();
                                     }))
                                     .child("‹"),
                             )
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .child(format!("{page} / {total} · {zoom}%")),
-                            )
+                            .child(div().px_2().py_1().child(format!("{page} / {total}")))
                             .child(
                                 div()
                                     .id("reader-next")
@@ -104,6 +144,7 @@ impl TssDesktopApp {
                                             let next = (r.current_page + 1).min(r.page_count);
                                             r.go_to_page(next);
                                         }
+                                        app.refresh_reader_preview();
                                         cx.notify();
                                     }))
                                     .child("›"),
@@ -134,51 +175,85 @@ impl TssDesktopApp {
             )
             .child(
                 div()
+                    .id("reader-scroll")
                     .flex_1()
+                    .overflow_y_scroll()
                     .p_6()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .gap_4()
-                    .child(if searchable {
+                    .child(
                         div()
+                            .flex_1()
                             .p_4()
                             .rounded_md()
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
-                            .child(text)
-                    } else {
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if let Some(png) = self.reader_preview_png.clone() {
+                                img(png)
+                                    .max_w(px(640.0))
+                                    .max_h(px(860.0))
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_muted)
+                                    .child("Page preview rendered via pdftoppm when available.")
+                                    .into_any_element()
+                            }),
+                    )
+                    .child(
                         div()
+                            .w(px(340.0))
                             .p_4()
                             .rounded_md()
                             .border_1()
-                            .border_color(p.warning)
+                            .border_color(if searchable { p.border } else { p.warning })
                             .bg(p.surface)
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(t(lang, TextKey::NoSearchableTextRunOcr))
-                            .children(path_opt.map(|ocr_path| {
+                            .child(
                                 div()
-                                    .id("reader-launch-ocr")
-                                    .px_4()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(p.accent)
-                                    .text_color(p.accent_text)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(r) = app.reader.take() {
-                                            r.close();
-                                        }
-                                        app.optimize_source = Some(ocr_path.clone());
-                                        app.controller.screen =
-                                            AppScreen::OptimizeWorkspace(OptimizeMode::Ocr);
-                                        cx.notify();
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(format!("Page {page} Text")),
+                            )
+                            .child(if searchable {
+                                div().text_sm().child(text).into_any_element()
+                            } else {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .child(t(lang, TextKey::NoSearchableTextRunOcr))
+                                    .children(path_opt.map(|ocr_path| {
+                                        div()
+                                            .id("reader-launch-ocr")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(p.accent)
+                                            .text_color(p.accent_text)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                if let Some(r) = app.reader.take() {
+                                                    r.close();
+                                                }
+                                                app.optimize_source = Some(ocr_path.clone());
+                                                app.controller.screen =
+                                                    AppScreen::OptimizeWorkspace(OptimizeMode::Ocr);
+                                                cx.notify();
+                                            }))
+                                            .child(t(lang, TextKey::RunOcr))
                                     }))
-                                    .child(t(lang, TextKey::RunOcr))
-                            }))
-                    }),
+                                    .into_any_element()
+                            }),
+                    ),
             )
     }
 }

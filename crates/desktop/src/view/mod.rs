@@ -15,12 +15,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tss_catalog::{Catalog, DocumentRecord, SourceRecord};
 use tss_checks::{ClamScanAdapter, DocumentChecker, OneTimeConfirmation};
-use tss_core::{ActionKind, CheckStatus, DocumentFormat, TempJobStore};
+use tss_core::{ActionKind, CheckStatus, DocumentFormat, JobTempDir, TempJobStore};
 use tss_engines::conversions::{JpgToPdfMode, PdfToJpgMode, PptxExportMode};
 use tss_engines::ocr::OcrLanguagePackManager;
-use tss_engines::{DefaultPdfEngine, PageRef, QpdfEngine};
+use tss_engines::{DefaultPdfEngine, PageRef, QpdfEngine, render_pdf_page_png};
 use tss_i18n::{Language, TextKey, t};
-use tss_settings::{LibraryViewMode, Settings, SettingsCategory, SettingsStore};
+use tss_settings::{LibraryViewMode, ListDensity, Settings, SettingsCategory, SettingsStore};
 use tss_ui::{AppController, AppScreen, ConvertRoute, LayoutMode, OptimizeMode, OrganizeMode};
 use tss_workflows::WorkflowError;
 use tss_workflows::ocr::OcrSession;
@@ -37,6 +37,13 @@ pub(crate) const SIX_TAGS: [(&str, u32); 6] = [
     ("Archive", 0x6e7781),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SortColumn {
+    Name,
+    Size,
+    Modified,
+}
+
 pub struct TssDesktopApp {
     pub(crate) data_dir: PathBuf,
     pub(crate) controller: AppController,
@@ -47,10 +54,14 @@ pub struct TssDesktopApp {
     pub(crate) active_source_filter: Option<PathBuf>,
     pub(crate) active_format_filter: Option<DocumentFormat>,
     pub(crate) active_tag_filter: Option<String>,
+    pub(crate) sort_column: SortColumn,
+    pub(crate) sort_ascending: bool,
     pub(crate) view_mode: LibraryViewMode,
     pub(crate) status_message: Option<String>,
     pub(crate) pending_confirmation: Option<(PathBuf, String, ActionKind)>,
     pub(crate) reader: Option<ReaderSession>,
+    pub(crate) reader_preview_dir: Option<JobTempDir>,
+    pub(crate) reader_preview_png: Option<PathBuf>,
     pub(crate) undo_settings: Option<Settings>,
     // Organize state (Split / Remove / Extract / Reorder)
     pub(crate) organize_source: Option<PathBuf>,
@@ -114,10 +125,14 @@ impl TssDesktopApp {
             active_source_filter: None,
             active_format_filter: None,
             active_tag_filter: None,
+            sort_column: SortColumn::Name,
+            sort_ascending: true,
             view_mode,
             status_message: None,
             pending_confirmation: None,
             reader: None,
+            reader_preview_dir: None,
+            reader_preview_png: None,
             undo_settings: None,
             organize_source: None,
             organize_page_count: 0,
@@ -180,7 +195,8 @@ impl TssDesktopApp {
     }
 
     fn filtered_documents(&self) -> Vec<DocumentRecord> {
-        self.controller
+        let mut docs: Vec<DocumentRecord> = self
+            .controller
             .documents
             .iter()
             .filter(|doc| {
@@ -202,7 +218,73 @@ impl TssDesktopApp {
                 true
             })
             .cloned()
-            .collect()
+            .collect();
+
+        docs.sort_by(|a, b| {
+            let ord = match self.sort_column {
+                SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortColumn::Size => a.size_bytes.cmp(&b.size_bytes),
+                SortColumn::Modified => a.modified_epoch_secs.cmp(&b.modified_epoch_secs),
+            };
+            if self.sort_ascending {
+                ord
+            } else {
+                ord.reverse()
+            }
+        });
+        docs
+    }
+
+    pub(crate) fn refresh_reader_preview(&mut self) {
+        self.reader_preview_png = None;
+        let Some(r) = self.reader.as_ref() else {
+            return;
+        };
+        if r.format != DocumentFormat::Pdf {
+            if r.format == DocumentFormat::Jpeg {
+                self.reader_preview_png = Some(r.readable_path.clone());
+            }
+            return;
+        }
+        if self.reader_preview_dir.is_none() {
+            self.reader_preview_dir = self.temp_store.create_job_dir("reader-png").ok();
+        }
+        if let Some(dir) = self.reader_preview_dir.as_ref() {
+            let dpi = ((r.zoom_percent as u32) * 144 / 100).clamp(72, 240);
+            if let Ok(Some(png)) =
+                render_pdf_page_png(&r.readable_path, r.current_page, dpi, &dir.path)
+            {
+                self.reader_preview_png = Some(png);
+            }
+        }
+    }
+
+    pub(crate) fn batch_check_targets(&mut self, targets: Vec<PathBuf>) {
+        if targets.is_empty() {
+            self.status_message = Some("No files selected for malware check.".to_string());
+            return;
+        }
+        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
+        let mut clean = 0usize;
+        let mut incomplete = 0usize;
+        let mut threats = 0usize;
+        for path in &targets {
+            match checker.check_for_action(Some(&mut self.catalog), path, ActionKind::Preview, None)
+            {
+                Ok(tss_checks::OpeningDecision::Permitted { .. }) => clean += 1,
+                Ok(tss_checks::OpeningDecision::NeedsConfirmation { .. }) => incomplete += 1,
+                Ok(tss_checks::OpeningDecision::BlockedThreat { .. }) => threats += 1,
+                _ => incomplete += 1,
+            }
+        }
+        self.reload_catalog_state();
+        self.status_message = Some(format!(
+            "Checked {} file(s): {} clean · {} incomplete · {} threat(s)",
+            targets.len(),
+            clean,
+            incomplete,
+            threats
+        ));
     }
 
     pub(crate) fn prompt_add_location(&mut self, cx: &mut Context<Self>) {
@@ -364,6 +446,7 @@ impl TssDesktopApp {
             Ok(session) => {
                 self.pending_confirmation = None;
                 self.reader = Some(session);
+                self.refresh_reader_preview();
                 self.controller.screen = AppScreen::Reader;
                 self.reload_catalog_state();
                 self.status_message = None;
@@ -586,6 +669,7 @@ impl TssDesktopApp {
                     .children(self.sources.iter().enumerate().map(|(i, src)| {
                         let root = src.root_path.clone();
                         let root_rescan = src.root_path.clone();
+                        let root_remove = src.root_path.clone();
                         let label = file_label(&src.root_path);
                         let prefix = if src.is_pin { "📌 " } else { "📁 " };
                         div()
@@ -607,20 +691,50 @@ impl TssDesktopApp {
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("rescan-{i}")))
-                                    .text_xs()
-                                    .text_color(p.text_muted)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        let _ = app
-                                            .controller
-                                            .refresh_location(&mut app.catalog, &root_rescan);
-                                        app.reload_catalog_state();
-                                        app.status_message =
-                                            Some(format!("Refreshed {}", file_label(&root_rescan)));
-                                        cx.notify();
-                                    }))
-                                    .child("↻"),
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("rescan-{i}")))
+                                            .text_xs()
+                                            .text_color(p.text_muted)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                let _ = app.controller.refresh_location(
+                                                    &mut app.catalog,
+                                                    &root_rescan,
+                                                );
+                                                app.reload_catalog_state();
+                                                app.status_message = Some(format!(
+                                                    "Refreshed {}",
+                                                    file_label(&root_rescan)
+                                                ));
+                                                cx.notify();
+                                            }))
+                                            .child("↻"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("rm-src-{i}")))
+                                            .text_xs()
+                                            .text_color(p.text_muted)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                let _ = app.catalog.remove_location(&root_remove);
+                                                if app.active_source_filter.as_ref()
+                                                    == Some(&root_remove)
+                                                {
+                                                    app.active_source_filter = None;
+                                                }
+                                                app.reload_catalog_state();
+                                                app.status_message = Some(format!(
+                                                    "Removed {} from library (originals untouched)",
+                                                    file_label(&root_remove)
+                                                ));
+                                                cx.notify();
+                                            }))
+                                            .child("×"),
+                                    ),
                             )
                     }))
                     .child(
@@ -793,144 +907,206 @@ impl TssDesktopApp {
                         cx.notify();
                     }))
                     .child(t(lang, TextKey::ReceiveFromPhone))
-            }));
-
-        let file_area =
-            if docs.is_empty() {
+            }))
+            .child(
                 div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .text_color(p.text_muted)
-                    .child("No documents match the current view.")
-                    .child(
-                        div()
-                            .id("empty-add-location")
-                            .px_4()
-                            .py_2()
-                            .rounded_md()
-                            .bg(p.accent)
-                            .text_color(p.accent_text)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.prompt_add_location(cx);
-                            }))
-                            .child(t(lang, TextKey::AddLocation)),
-                    )
-            } else if self.view_mode == LibraryViewMode::Grid {
-                div().flex_1().p_3().flex().flex_wrap().gap_3().children(
-                    docs.iter().enumerate().map(|(i, doc)| {
-                        let path = doc.path.clone();
-                        let is_active =
-                            self.controller.library.active_row.as_ref() == Some(&doc.path);
-                        let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
-                        div()
-                            .id(SharedString::from(format!("grid-card-{i}")))
-                            .w(px(170.0))
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(if is_active { p.accent } else { p.border })
-                            .bg(if is_active {
-                                p.surface_hover
-                            } else {
-                                p.surface
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.controller.library.active_row = Some(path.clone());
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.accent)
-                                    .child(doc.format.display_name()),
-                            )
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(doc.name.clone()),
-                            )
-                            .child(div().text_xs().text_color(status_color).child(status_lbl))
-                    }),
-                )
-            } else {
-                div().flex_1().flex().flex_col().p_2().gap_1().children(
-                    docs.iter().enumerate().map(|(i, doc)| {
-                        let path = doc.path.clone();
-                        let path_chk = doc.path.clone();
-                        let is_active =
-                            self.controller.library.active_row.as_ref() == Some(&doc.path);
-                        let is_checked = self.controller.library.checked_files.contains(&doc.path);
-                        let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
+                    .id("batch-check-btn")
+                    .px_3()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        let targets = if !app.controller.library.checked_files.is_empty() {
+                            app.controller.library.checked_files.clone()
+                        } else {
+                            app.controller
+                                .library
+                                .active_row
+                                .clone()
+                                .into_iter()
+                                .collect()
+                        };
+                        app.batch_check_targets(targets);
+                        cx.notify();
+                    }))
+                    .child("Check files"),
+            )
+            .child(
+                div()
+                    .id("sort-toggle-btn")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.bg)
+                    .text_xs()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.sort_column = match app.sort_column {
+                            SortColumn::Name => SortColumn::Size,
+                            SortColumn::Size => SortColumn::Modified,
+                            SortColumn::Modified => SortColumn::Name,
+                        };
+                        cx.notify();
+                    }))
+                    .child(format!(
+                        "Sort: {:?} {}",
+                        self.sort_column,
+                        if self.sort_ascending { "↑" } else { "↓" }
+                    )),
+            );
 
-                        div()
-                            .id(SharedString::from(format!("doc-row-{i}")))
-                            .px_3()
-                            .py_2()
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .bg(if is_active {
-                                p.surface_hover
-                            } else {
-                                p.surface
-                            })
-                            .border_1()
-                            .border_color(if is_active { p.accent } else { p.border })
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.controller.library.active_row = Some(path.clone());
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("chk-{i}")))
-                                            .px_1()
-                                            .rounded_sm()
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .bg(if is_checked { p.accent } else { p.bg })
-                                            .text_color(if is_checked {
-                                                p.accent_text
-                                            } else {
-                                                p.text
-                                            })
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.controller.toggle_check(&path_chk);
-                                                cx.notify();
-                                            }))
-                                            .child(if is_checked { "☑" } else { "☐" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(doc.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.text_muted)
-                                            .child(format!("{} KB", doc.size_bytes.div_ceil(1024))),
-                                    ),
-                            )
-                            .child(div().text_xs().text_color(status_color).child(status_lbl))
-                    }),
+        let file_area = if docs.is_empty() {
+            div()
+                .id("file-empty")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .text_color(p.text_muted)
+                .child("No documents match the current view.")
+                .child(
+                    div()
+                        .id("empty-add-location")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .bg(p.accent)
+                        .text_color(p.accent_text)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.prompt_add_location(cx);
+                        }))
+                        .child(t(lang, TextKey::AddLocation)),
                 )
+        } else if self.view_mode == LibraryViewMode::Grid {
+            div()
+                .id("file-grid-scroll")
+                .flex_1()
+                .overflow_y_scroll()
+                .p_3()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .children(docs.iter().enumerate().map(|(i, doc)| {
+                    let path = doc.path.clone();
+                    let is_active = self.controller.library.active_row.as_ref() == Some(&doc.path);
+                    let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
+                    div()
+                        .id(SharedString::from(format!("grid-card-{i}")))
+                        .w(px(170.0))
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if is_active { p.accent } else { p.border })
+                        .bg(if is_active {
+                            p.surface_hover
+                        } else {
+                            p.surface
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.controller.library.active_row = Some(path.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.accent)
+                                .child(doc.format.display_name()),
+                        )
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(doc.name.clone()),
+                        )
+                        .child(div().text_xs().text_color(status_color).child(status_lbl))
+                }))
+        } else {
+            let row_py = match self.controller.settings.appearance.list_density {
+                ListDensity::Compact => px(4.0),
+                ListDensity::Standard => px(8.0),
+                ListDensity::Comfortable => px(12.0),
             };
+            div()
+                .id("file-list-scroll")
+                .flex_1()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .p_2()
+                .gap_1()
+                .children(docs.iter().enumerate().map(|(i, doc)| {
+                    let path = doc.path.clone();
+                    let path_chk = doc.path.clone();
+                    let is_active = self.controller.library.active_row.as_ref() == Some(&doc.path);
+                    let is_checked = self.controller.library.checked_files.contains(&doc.path);
+                    let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
+
+                    div()
+                        .id(SharedString::from(format!("doc-row-{i}")))
+                        .px_3()
+                        .py(row_py)
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .bg(if is_active {
+                            p.surface_hover
+                        } else {
+                            p.surface
+                        })
+                        .border_1()
+                        .border_color(if is_active { p.accent } else { p.border })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.controller.library.active_row = Some(path.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("chk-{i}")))
+                                        .px_1()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .bg(if is_checked { p.accent } else { p.bg })
+                                        .text_color(if is_checked { p.accent_text } else { p.text })
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.controller.toggle_check(&path_chk);
+                                            cx.notify();
+                                        }))
+                                        .child(if is_checked { "☑" } else { "☐" }),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(doc.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child(format!("{} KB", doc.size_bytes.div_ceil(1024))),
+                                ),
+                        )
+                        .child(div().text_xs().text_color(status_color).child(status_lbl))
+                }))
+        };
 
         let center_pane = div()
             .flex_1()
