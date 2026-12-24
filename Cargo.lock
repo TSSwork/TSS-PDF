@@ -993,6 +993,8 @@ dependencies = [
  "tss-checks",
  "tss-core",
  "tss-engines",
+ "tss-i18n",
+ "tss-settings",
  "tss-ui",
  "tss-workflows",
 ]
@@ -1042,6 +1044,7 @@ dependencies = [
  "tss-core",
  "tss-engines",
  "tss-i18n",
+ "tss-settings",
  "uuid",
  "zip",
 ]

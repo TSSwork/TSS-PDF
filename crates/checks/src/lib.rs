@@ -1,3 +1,5 @@
+pub mod definitions;
+
 use chrono::{DateTime, Duration, Utc};
 use std::fs;
 use std::path::{Path, PathBuf};

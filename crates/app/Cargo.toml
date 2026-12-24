@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 tss-core.workspace = true
+tss-i18n.workspace = true
+tss-settings.workspace = true
 tss-catalog.workspace = true
 tss-checks.workspace = true
 tss-engines.workspace = true
