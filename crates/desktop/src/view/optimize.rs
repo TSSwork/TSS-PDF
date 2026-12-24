@@ -292,9 +292,8 @@ impl TssDesktopApp {
                     match res {
                         Ok(()) => {
                             if let Some(parent) = dest.parent() {
-                                let _ = app.controller.refresh_location(&mut app.catalog, parent);
+                                app.refresh_location_async(parent.to_path_buf(), cx);
                             }
-                            app.reload_catalog_state();
                             app.optimize_result_summary =
                                 Some(format!("Saved searchable PDF to {}", dest.display()));
                         }

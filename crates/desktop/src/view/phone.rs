@@ -368,14 +368,11 @@ impl TssDesktopApp {
                                                             Ok(()) => {
                                                                 if let Some(parent) = dest.parent()
                                                                 {
-                                                                    let _ = app
-                                                                        .controller
-                                                                        .refresh_location(
-                                                                            &mut app.catalog,
-                                                                            parent,
-                                                                        );
+                                                                    app.refresh_location_async(
+                                                                        parent.to_path_buf(),
+                                                                        cx,
+                                                                    );
                                                                 }
-                                                                app.reload_catalog_state();
                                                                 app.phone_status = Some(format!(
                                                                     "Added to library: {}",
                                                                     dest.display()

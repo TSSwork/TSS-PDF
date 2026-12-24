@@ -265,12 +265,9 @@ impl TssDesktopApp {
                         p,
                         cx.listener(move |app, _, _, cx| {
                             app.context_menu = None;
-                            let _ = app
-                                .controller
-                                .refresh_location(&mut app.catalog, &r_refresh);
-                            app.reload_catalog_state();
+                            app.refresh_location_async(r_refresh.clone(), cx);
                             app.status_message =
-                                Some(format!("Refreshed {}", file_label(&r_refresh)));
+                                Some(format!("Refreshing {}...", file_label(&r_refresh)));
                             cx.notify();
                         }),
                     ))

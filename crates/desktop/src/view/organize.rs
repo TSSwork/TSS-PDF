@@ -201,10 +201,8 @@ impl TssDesktopApp {
                         match out.save_as(&dest) {
                             Ok(()) => {
                                 if let Some(parent) = dest.parent() {
-                                    let _ =
-                                        app.controller.refresh_location(&mut app.catalog, parent);
+                                    app.refresh_location_async(parent.to_path_buf(), cx);
                                 }
-                                app.reload_catalog_state();
                                 app.status_message = Some(format!("Saved to {}", dest.display()));
                             }
                             Err(e) => app.status_message = Some(format!("Save failed: {e}")),
@@ -237,8 +235,7 @@ impl TssDesktopApp {
                             .unwrap_or("split")
                             .to_string();
                         let (saved, failed) = split.save_remaining(&dir, &stem);
-                        let _ = app.controller.refresh_location(&mut app.catalog, &dir);
-                        app.reload_catalog_state();
+                        app.refresh_location_async(dir.clone(), cx);
                         app.status_message = Some(format!(
                             "Saved {saved} part(s), {failed} failed in {}",
                             dir.display()

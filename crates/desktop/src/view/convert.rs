@@ -488,22 +488,29 @@ impl TssDesktopApp {
                                 let prep_clone = prepared.clone();
                                 let inputs_clone = inputs.clone();
                                 let rx = cx.prompt_for_new_path(&dir, Some(&default_name));
+                                let bg = cx.background_executor().clone();
                                 cx.spawn(async move |this, cx| {
                                     if let Ok(Ok(Some(dest))) = rx.await {
+                                        let dest_clone = dest.clone();
+                                        let res = bg
+                                            .spawn(async move {
+                                                atomic_commit_file(
+                                                    &prep_clone,
+                                                    &dest_clone,
+                                                    &inputs_clone,
+                                                )
+                                                .map_err(|e| e.to_string())
+                                            })
+                                            .await;
                                         let _ = this.update(cx, |app, cx| {
-                                            match atomic_commit_file(
-                                                &prep_clone,
-                                                &dest,
-                                                &inputs_clone,
-                                            ) {
+                                            match res {
                                                 Ok(()) => {
                                                     if let Some(parent) = dest.parent() {
-                                                        let _ = app.controller.refresh_location(
-                                                            &mut app.catalog,
-                                                            parent,
+                                                        app.refresh_location_async(
+                                                            parent.to_path_buf(),
+                                                            cx,
                                                         );
                                                     }
-                                                    app.reload_catalog_state();
                                                     app.convert_result_summary = Some(format!(
                                                         "Saved to {}",
                                                         dest.display()

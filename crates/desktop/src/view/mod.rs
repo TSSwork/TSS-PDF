@@ -331,6 +331,26 @@ impl TssDesktopApp {
         self.rescan_all_locations_async(cx);
     }
 
+    pub(crate) fn refresh_location_async(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let opts = self.controller.discovery_options.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let _ = bg
+                .spawn(async move {
+                    if let Ok(mut cat) = Catalog::open(&db_path) {
+                        let _ = cat.refresh_location(&dir, &opts);
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.reload_catalog_state();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn rescan_all_locations_async(&mut self, cx: &mut Context<Self>) {
         let roots: Vec<PathBuf> = self.sources.iter().map(|s| s.root_path.clone()).collect();
         if roots.is_empty() {
@@ -918,9 +938,8 @@ impl TssDesktopApp {
                     match app.controller.save_prepared_merge(&dest) {
                         Ok(()) => {
                             if let Some(parent) = dest.parent() {
-                                let _ = app.controller.refresh_location(&mut app.catalog, parent);
+                                app.refresh_location_async(parent.to_path_buf(), cx);
                             }
-                            app.reload_catalog_state();
                             app.status_message = Some(format!("Saved to {}", dest.display()));
                         }
                         Err(e) => {
@@ -1347,13 +1366,9 @@ impl TssDesktopApp {
                                             .text_color(p.text_muted)
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                let _ = app.controller.refresh_location(
-                                                    &mut app.catalog,
-                                                    &root_rescan,
-                                                );
-                                                app.reload_catalog_state();
+                                                app.refresh_location_async(root_rescan.clone(), cx);
                                                 app.status_message = Some(format!(
-                                                    "Refreshed {}",
+                                                    "Refreshing {}...",
                                                     file_label(&root_rescan)
                                                 ));
                                                 cx.notify();
