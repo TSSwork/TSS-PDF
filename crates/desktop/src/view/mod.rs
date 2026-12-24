@@ -387,7 +387,7 @@ impl TssDesktopApp {
         let opts = self.controller.discovery_options.clone();
         let bg = cx.background_executor().clone();
         self.status_message = Some(format!(
-            "⏳ Rescanning {} library location(s) for updated file types...",
+            "Rescanning {} library location(s) for updated file types...",
             roots.len()
         ));
         cx.notify();
@@ -674,10 +674,7 @@ impl TssDesktopApp {
             return;
         }
         let job_id = self.begin_job();
-        self.status_message = Some(format!(
-            "⏳ Checking {} file(s) with ClamAV in background...",
-            targets.len()
-        ));
+        self.status_message = Some(format!("Checking {} file(s) with ClamAV…", targets.len()));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -744,7 +741,7 @@ impl TssDesktopApp {
                 let params = this.update(cx, |app, cx| {
                     let job_id = app.begin_job();
                     app.busy_filename = Some(file_label(&folder));
-                    app.status_message = Some(format!("⏳ Indexing {}...", folder.display()));
+                    app.status_message = Some(format!("Indexing {}...", folder.display()));
                     cx.notify();
                     (
                         job_id,
@@ -829,10 +826,7 @@ impl TssDesktopApp {
 
         let check_id = self.begin_job();
         self.busy_filename = Some(format!("{} PDFs", sources.len()));
-        self.status_message = Some(format!(
-            "⏳ Checking & merging {} PDFs in background...",
-            sources.len()
-        ));
+        self.status_message = Some(format!("Checking & merging {} PDFs…", sources.len()));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -981,7 +975,7 @@ impl TssDesktopApp {
         let check_id = self.begin_job();
         let fname = file_label(path);
         self.busy_filename = Some(fname.clone());
-        self.status_message = Some(format!("⏳ Checking {fname} with ClamAV..."));
+        self.status_message = Some(format!("Checking {fname} with ClamAV..."));
         cx.notify();
 
         let path_owned = path.to_path_buf();
@@ -1098,7 +1092,7 @@ impl TssDesktopApp {
                                 .id("signed-confirm-btn")
                                 .px_3()
                                 .py_1()
-                                .rounded_md()
+                                .rounded(px(10.))
                                 .bg(p.accent)
                                 .text_color(p.accent_text)
                                 .cursor_pointer()
@@ -1118,7 +1112,7 @@ impl TssDesktopApp {
                                 .id("signed-cancel-btn")
                                 .px_3()
                                 .py_1()
-                                .rounded_md()
+                                .rounded(px(10.))
                                 .border_1()
                                 .border_color(p.border)
                                 .cursor_pointer()
@@ -1150,7 +1144,6 @@ impl TssDesktopApp {
             _ => self.status_message.as_deref(),
         }
         .unwrap_or(self.controller.label(TextKey::CheckChecking))
-        .trim_start_matches("⏳ ")
         .to_string();
         Some(
             div()
@@ -1170,7 +1163,7 @@ impl TssDesktopApp {
                         .id("workspace-cancel-busy")
                         .px_3()
                         .py_1()
-                        .rounded_md()
+                        .rounded(px(10.))
                         .bg(p.surface)
                         .cursor_pointer()
                         .hover(move |s| s.bg(p.surface_hover))
@@ -1196,12 +1189,12 @@ impl TssDesktopApp {
             .justify_center()
             .bg(p.bg)
             .text_color(p.text)
-            .gap_5()
+            .gap_4()
             .child(art::folder_art())
             .child(
                 div()
                     .text_2xl()
-                    .font_weight(gpui::FontWeight::BOLD)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("TSS PDF"),
             )
             .child(div().text_lg().text_color(p.text_muted).child(title))
@@ -1218,11 +1211,11 @@ impl TssDesktopApp {
                             .id(SharedString::from(format!("lang-{}", lang.code())))
                             .px_6()
                             .py_3()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
-                            .border_color(if selected { p.accent } else { p.border })
-                            .bg(if selected { p.accent } else { p.surface })
-                            .text_color(if selected { p.accent_text } else { p.text })
+                            .border_color(if selected { p.ink } else { p.border })
+                            .bg(if selected { p.selection } else { p.surface })
+                            .text_color(p.text)
                             .cursor_pointer()
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.controller.settings.language = lang;
@@ -1236,7 +1229,7 @@ impl TssDesktopApp {
                     .id("continue-to-library")
                     .px_6()
                     .py_2()
-                    .rounded_md()
+                    .rounded(px(10.))
                     .bg(p.accent)
                     .text_color(p.accent_text)
                     .cursor_pointer()

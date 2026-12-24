@@ -44,8 +44,7 @@ impl TssDesktopApp {
         let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
         self.convert_prepared_file = None;
-        self.convert_result_summary =
-            Some(format!("⏳ Checking & converting {label} in background..."));
+        self.convert_result_summary = Some(format!("Checking & converting {label}…"));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -298,7 +297,7 @@ impl TssDesktopApp {
                     .id("conv-back")
                     .px_3()
                     .py_1()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
@@ -317,7 +316,7 @@ impl TssDesktopApp {
                     .child(super::art::icon(super::art::Icon::Left, 16., p.text_muted))
                     .child(t(lang, TextKey::BackToLibrary)),
             )
-            .child(div().font_weight(gpui::FontWeight::BOLD).child(format!(
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
                 "{} / {}",
                 t(lang, TextKey::ConvertToPdf),
                 t(lang, TextKey::ConvertFromPdf)
@@ -327,7 +326,7 @@ impl TssDesktopApp {
                     .id("conv-pick-files")
                     .px_3()
                     .py_1()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
@@ -387,7 +386,7 @@ impl TssDesktopApp {
                     .id(SharedString::from(format!("conv-route-{i}")))
                     .px_3()
                     .py_2()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .bg(if sel { p.selection } else { p.sidebar_bg })
                     .text_color(if sel { p.accent } else { p.text })
                     .cursor_pointer()
@@ -414,7 +413,7 @@ impl TssDesktopApp {
             .gap_4()
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::BOLD)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .flex()
                     .gap_2()
                     .items_center()
@@ -428,7 +427,7 @@ impl TssDesktopApp {
                     .id("toggle-excel-fit")
                     .px_3()
                     .py_2()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .bg(if self.excel_fit_to_width {
@@ -466,7 +465,7 @@ impl TssDesktopApp {
                     .id("toggle-pptx-mode")
                     .px_3()
                     .py_2()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
@@ -501,7 +500,7 @@ impl TssDesktopApp {
                             .id("run-convert-btn")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -522,7 +521,7 @@ impl TssDesktopApp {
                             .id("save-convert-btn")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -587,7 +586,7 @@ impl TssDesktopApp {
             .children(self.convert_result_summary.clone().map(|msg| {
                 div()
                     .p_4()
-                    .rounded_md()
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)

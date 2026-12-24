@@ -130,7 +130,7 @@ impl TssDesktopApp {
                             .id("phone-back")
                             .px_3()
                             .py_1()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
@@ -145,7 +145,7 @@ impl TssDesktopApp {
                     )
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(t(lang, TextKey::ReceiveFromPhone)),
                     )
                     .child(
@@ -153,7 +153,7 @@ impl TssDesktopApp {
                             .id("phone-new-qr")
                             .px_3()
                             .py_1()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
@@ -178,7 +178,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .p_4()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -193,7 +193,7 @@ impl TssDesktopApp {
                                     .id("phone-copy-url")
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .border_1()
                                     .border_color(p.border)
                                     .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
@@ -211,7 +211,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .p_4()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -234,7 +234,7 @@ impl TssDesktopApp {
                                     .id("phone-cable-fallback")
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
@@ -251,7 +251,7 @@ impl TssDesktopApp {
                                     .id("phone-open-organize")
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .bg(p.surface)
                                     .border_1()
                                     .border_color(p.border)
@@ -267,7 +267,7 @@ impl TssDesktopApp {
                                     .id("phone-add-library")
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
@@ -290,7 +290,7 @@ impl TssDesktopApp {
                                                     app.busy_filename =
                                                         Some("phone-received.pdf".to_string());
                                                     app.phone_status = Some(
-                                                        "⏳ Running Document Checks before adding to library..."
+                                                        "Running Document Checks before adding to library..."
                                                             .to_string(),
                                                     );
                                                     cx.notify();

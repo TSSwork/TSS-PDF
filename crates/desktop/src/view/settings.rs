@@ -21,7 +21,7 @@ fn toggle(
         .gap_3()
         .bg(p.surface)
         .p_3()
-        .rounded_lg()
+        .rounded(px(14.))
         .cursor_pointer()
         .child(div().flex_1().child(label))
         .child(
@@ -117,7 +117,7 @@ impl TssDesktopApp {
                             .id("settings-back")
                             .px_3()
                             .py_1()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .cursor_pointer()
@@ -136,7 +136,7 @@ impl TssDesktopApp {
                     )
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(t(lang, TextKey::Settings)),
                     )
                     .child(
@@ -149,7 +149,7 @@ impl TssDesktopApp {
                                     .id("settings-reset-page")
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .border_1()
                                     .border_color(p.border)
                                     .cursor_pointer()
@@ -171,7 +171,7 @@ impl TssDesktopApp {
                                     .id("settings-undo")
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
@@ -220,7 +220,7 @@ impl TssDesktopApp {
                                     .px_2()
                                     .py_1()
                                     .mb_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .border_1()
                                     .border_color(p.border)
                                     .bg(p.surface)
@@ -241,7 +241,7 @@ impl TssDesktopApp {
                                             .id(SharedString::from(format!("set-hit-{i}")))
                                             .px_2()
                                             .py_1()
-                                            .rounded(px(7.))
+                                            .rounded(px(9.))
                                             .bg(p.surface_hover)
                                             .text_xs()
                                             .cursor_pointer()
@@ -265,7 +265,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("set-cat-{i}")))
                                     .px_3()
                                     .py_2()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .bg(if selected { p.selection } else { p.sidebar_bg })
                                     .text_color(if selected { p.accent } else { p.text })
                                     .cursor_pointer()
@@ -389,7 +389,7 @@ impl TssDesktopApp {
                 content = content
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("App Language"),
                     )
                     .child(div().flex().flex_wrap().gap_2().children(
@@ -399,7 +399,7 @@ impl TssDesktopApp {
                                 .id(SharedString::from(format!("set-lang-{}", l.code())))
                                 .px_4()
                                 .py_2()
-                                .rounded_md()
+                                .rounded(px(10.))
                                 .border_1()
                                 .border_color(p.border)
                                 .bg(if sel { p.accent } else { p.surface })
@@ -415,7 +415,7 @@ impl TssDesktopApp {
                                 .child(l.native_name())
                         }),
                     ))
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child("Theme"))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Theme"))
                     .child(
                         div().flex().flex_wrap().gap_2().children(
                             [
@@ -432,7 +432,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("theme-{i}")))
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .border_1()
                                     .border_color(p.border)
                                     .bg(if sel { p.accent } else { p.surface })
@@ -450,7 +450,11 @@ impl TssDesktopApp {
                         ),
                     )
                     .child(self.font_picker(p, cx))
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child("Text size"))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Text size"),
+                    )
                     .child(
                         div().flex().flex_wrap().gap_2().children(
                             [
@@ -468,7 +472,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("txtsz-{i}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .border_1()
                                     .border_color(p.border)
                                     .bg(if sel { p.accent } else { p.surface })
@@ -487,7 +491,7 @@ impl TssDesktopApp {
                     )
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("List density"),
                     )
                     .child(
@@ -506,7 +510,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("dens-{i}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .border_1()
                                     .border_color(p.border)
                                     .bg(if sel { p.accent } else { p.surface })
@@ -526,7 +530,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .p_3()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -563,7 +567,7 @@ impl TssDesktopApp {
                 content = content
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Discovered file types"),
                     )
                     .child(div().flex().flex_wrap().gap_2().children(
@@ -575,7 +579,7 @@ impl TssDesktopApp {
                                 .id(SharedString::from(format!("disc-fmt-{i}")))
                                 .px_3()
                                 .py_1()
-                                .rounded(px(7.))
+                                .rounded(px(9.))
                                 .border_1()
                                 .border_color(if enabled { p.accent } else { p.border })
                                 .bg(if enabled { p.accent } else { p.surface })
@@ -600,7 +604,7 @@ impl TssDesktopApp {
                             .id("disc-fmt-enable-all")
                             .px_3()
                             .py_1()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.accent)
                             .bg(p.surface)
@@ -619,7 +623,7 @@ impl TssDesktopApp {
                 content = content
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Scanner status"),
                     )
                     .child(format!(
@@ -637,7 +641,7 @@ impl TssDesktopApp {
                             .id("import-clamav-usb")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -692,7 +696,7 @@ impl TssDesktopApp {
                 content = content
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Offline OCR Language Packs"),
                     )
                     .children(["eng", "sin", "tam"].iter().enumerate().map(|(i, code)| {
@@ -701,7 +705,7 @@ impl TssDesktopApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -722,7 +726,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("import-ocr-{i}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
@@ -785,7 +789,7 @@ impl TssDesktopApp {
                 content = content
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!("TSS PDF v{}", env!("CARGO_PKG_VERSION"))),
                     )
                     .child(format!(
@@ -796,7 +800,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .p_3()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -832,7 +836,7 @@ impl TssDesktopApp {
                     .child(section(t(lang, TextKey::SettingsToolsSaving)))
                     .child("Suggested folder for Save As")
                     .child(
-                        div().p_3().rounded_lg().bg(p.surface).child(
+                        div().p_3().rounded(px(14.)).bg(p.surface).child(
                             folder
                                 .map(|path| path.display().to_string())
                                 .unwrap_or_else(|| "Source folder".into()),
@@ -906,7 +910,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .p_4()
-                            .rounded_lg()
+                            .rounded(px(14.))
                             .bg(p.surface)
                             .child("Graphics renderer")
                             .child(
@@ -919,7 +923,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .p_4()
-                            .rounded_lg()
+                            .rounded(px(14.))
                             .bg(p.surface)
                             .child(format!(
                                 "{} · {}      {} · {}",

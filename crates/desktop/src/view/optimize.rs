@@ -63,9 +63,7 @@ impl TssDesktopApp {
         let label = file_label(&src);
         let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
-        self.optimize_result_summary = Some(format!(
-            "⏳ Checking & compressing {label} in background..."
-        ));
+        self.optimize_result_summary = Some(format!("Checking & compressing {label}…"));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -143,8 +141,7 @@ impl TssDesktopApp {
         let label = file_label(&src);
         let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
-        self.optimize_result_summary =
-            Some(format!("⏳ Checking & repairing {label} in background..."));
+        self.optimize_result_summary = Some(format!("Checking & repairing {label}…"));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -218,10 +215,8 @@ impl TssDesktopApp {
         }
         let job_id = self.begin_job();
         self.busy_filename = Some(file_label(&src));
-        self.optimize_result_summary = Some(format!(
-            "⏳ Checking & running OCR on {} in background...",
-            file_label(&src)
-        ));
+        self.optimize_result_summary =
+            Some(format!("Checking & running OCR on {}…", file_label(&src)));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -364,7 +359,7 @@ impl TssDesktopApp {
                     .id("opt-back")
                     .px_3()
                     .py_1()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
@@ -387,7 +382,7 @@ impl TssDesktopApp {
                     .flex_wrap()
                     .p_1()
                     .bg(p.sidebar_bg)
-                    .rounded_lg()
+                    .rounded(px(14.))
                     .gap_1()
                     .children(tabs.iter().enumerate().map(|(i, (m, key))| {
                         let m = *m;
@@ -396,7 +391,7 @@ impl TssDesktopApp {
                             .id(SharedString::from(format!("opt-tab-{i}")))
                             .px_3()
                             .py_1()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(if sel { p.border } else { p.sidebar_bg })
                             .bg(if sel { p.surface } else { p.sidebar_bg })
@@ -417,7 +412,7 @@ impl TssDesktopApp {
                     .id("opt-pick-pdf")
                     .px_3()
                     .py_1()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
@@ -452,7 +447,7 @@ impl TssDesktopApp {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child(format!(
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
                         "{}: {}",
                         if is_compress {
                             t(lang, TextKey::CompressPdf)
@@ -471,7 +466,7 @@ impl TssDesktopApp {
                                     .id("run-opt-compact")
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
@@ -495,7 +490,7 @@ impl TssDesktopApp {
                                     .id("save-opt-compact")
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
@@ -543,7 +538,7 @@ impl TssDesktopApp {
                     .children(self.optimize_result_summary.clone().map(|msg| {
                         div()
                             .p_4()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -576,7 +571,7 @@ impl TssDesktopApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
-                    .rounded_md()
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
@@ -608,7 +603,7 @@ impl TssDesktopApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
-                    .rounded_md()
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
@@ -620,7 +615,7 @@ impl TssDesktopApp {
                             .id("ocr-copy-text")
                             .px_3()
                             .py_1()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.bg)
@@ -671,7 +666,7 @@ impl TssDesktopApp {
                                                 .id(SharedString::from(format!("ocr-lang-{i}")))
                                                 .px_3()
                                                 .py_1()
-                                                .rounded(px(7.))
+                                                .rounded(px(9.))
                                                 .border_1()
                                                 .border_color(if sel { p.accent } else { p.border })
                                                 .bg(if sel { p.accent } else { p.surface })
@@ -706,7 +701,7 @@ impl TssDesktopApp {
                                     .id("ocr-compact-toggle")
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .border_1()
                                     .border_color(p.border)
                                     .bg(p.surface)
@@ -761,7 +756,7 @@ impl TssDesktopApp {
                                             .id("ocr-prev-page")
                                             .px_3()
                                             .py_2()
-                                            .rounded_md()
+                                            .rounded(px(10.))
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
@@ -780,7 +775,7 @@ impl TssDesktopApp {
                                             .id("ocr-next-page")
                                             .px_3()
                                             .py_2()
-                                            .rounded_md()
+                                            .rounded(px(10.))
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
@@ -805,7 +800,7 @@ impl TssDesktopApp {
                                             .id("run-ocr-btn")
                                             .px_4()
                                             .py_2()
-                                            .rounded_md()
+                                            .rounded(px(10.))
                                             .bg(p.accent)
                                             .text_color(p.accent_text)
                                             .cursor_pointer()
@@ -822,7 +817,7 @@ impl TssDesktopApp {
                                             .id("save-ocr-btn")
                                             .px_4()
                                             .py_2()
-                                            .rounded_md()
+                                            .rounded(px(10.))
                                             .bg(p.success)
                                             .text_color(p.accent_text)
                                             .cursor_pointer()

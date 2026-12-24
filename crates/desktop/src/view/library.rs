@@ -122,7 +122,8 @@ impl Layout {
         let narrow = width < 830.;
         let sidebar = !narrow && !collapsed;
         let inspector = width >= 1200. && details;
-        let content = width - if sidebar { 208. } else { 0. } - if inspector { 276. } else { 0. };
+        let content = width - if sidebar { 216. } else { 0. } - if inspector { 280. } else { 0. };
+        let content = if narrow { content } else { content - 16. };
         Self {
             narrow,
             sidebar,
@@ -155,8 +156,8 @@ pub(super) fn button(
         .flex()
         .items_center()
         .justify_center()
-        .gap_2()
-        .rounded(px(8.))
+        .gap(px(6.))
+        .rounded(px(10.))
         .px_2()
         .min_h(px(32.))
         .text_color(fg)
@@ -171,13 +172,13 @@ pub(super) fn button(
             }
         })
         .active(|s| s.opacity(0.65))
-        .child(icon(glyph, 17., fg))
+        .child(icon(glyph, 18., fg))
         .when(!label.is_empty(), |d| d.child(label))
 }
 
 fn heading(text: &'static str, p: Palette) -> gpui::Div {
     div()
-        .mt_3()
+        .mt_4()
         .mb_1()
         .px_2()
         .text_xs()
@@ -281,16 +282,26 @@ impl TssDesktopApp {
             .gap_2()
             .px_2()
             .min_h(px(32.))
-            .rounded(px(7.))
+            .rounded(px(10.))
             .cursor_pointer()
             .when(selected, |d| {
-                d.bg(p.selection)
-                    .text_color(p.accent)
+                d.bg(p.surface)
+                    .text_color(p.text)
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!selected, |d| d.hover(move |s| s.bg(p.surface_hover)))
             .child(glyph)
-            .child(div().flex_1().min_w_0().truncate().child(label));
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(p.lime)
+                        .border_1()
+                        .border_color(rgb(0x9fb943)),
+                )
+            });
         if let Scope::Folder(folder) = &scope {
             let folder = folder.clone();
             let more = folder.clone();
@@ -391,7 +402,7 @@ impl TssDesktopApp {
         for fmt in formats {
             nav = nav.child(self.scope_row(
                 Scope::Format(fmt),
-                icon(Icon::File, 17., file_color(fmt)).into_any_element(),
+                file_glyph(fmt, p).into_any_element(),
                 p,
                 cx,
             ));
@@ -414,36 +425,25 @@ impl TssDesktopApp {
             nav = nav.child(self.scope_row(Scope::Tag(name.into()), dot.into_any_element(), p, cx));
         }
         div()
-            .w(px(208.))
+            .w(px(216.))
             .h_full()
             .flex_none()
             .bg(p.sidebar_bg)
-            .border_r_1()
-            .border_color(p.border)
             .flex()
             .flex_col()
             .child(
                 div()
-                    .h(px(64.))
+                    .h(px(76.))
                     .flex_none()
                     .px_5()
                     .flex()
                     .items_center()
                     .gap_3()
+                    .child(mark(p))
                     .child(
                         div()
-                            .size(px(30.))
-                            .rounded_lg()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(p.accent)
-                            .child(icon(Icon::File, 20., p.accent_text)),
-                    )
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child("TSS PDF"),
                     ),
             )
@@ -474,8 +474,8 @@ impl TssDesktopApp {
         let mut views = div()
             .flex()
             .items_center()
-            .p(px(3.))
-            .rounded_lg()
+            .p_1()
+            .rounded(px(12.))
             .bg(p.sidebar_bg);
         for (mode, id, glyph) in [
             (LibraryViewMode::List, "list", Icon::List),
@@ -483,7 +483,7 @@ impl TssDesktopApp {
         ] {
             views = views.child(
                 button(id, glyph, "", p, false)
-                    .min_h(px(26.))
+                    .min_h(px(28.))
                     .rounded_md()
                     .when(self.tab.view == mode, |d| d.bg(p.surface).shadow_sm())
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -519,7 +519,7 @@ impl TssDesktopApp {
                     .flex_1()
                     .min_w(px(80.))
                     .truncate()
-                    .text_lg()
+                    .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.tab.filter.scope.title(lang)),
             )
@@ -527,19 +527,15 @@ impl TssDesktopApp {
                 div()
                     .id("search")
                     .w(px((layout.content * 0.28).clamp(125., 300.)))
-                    .min_h(px(33.))
+                    .min_h(px(36.))
                     .flex()
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .rounded_lg()
+                    .rounded(px(12.))
                     .bg(p.bg)
                     .border_1()
-                    .border_color(if self.search_focused {
-                        p.accent
-                    } else {
-                        p.border
-                    })
+                    .border_color(if self.search_focused { p.ink } else { p.bg })
                     .cursor_text()
                     .on_click(cx.listener(|app, _, w, cx| {
                         app.search_focused = true;
@@ -580,8 +576,16 @@ impl TssDesktopApp {
             )
             .child(views)
             .child(
+                button("new-tab", Icon::Tabs, "", p, false).on_click(cx.listener(
+                    |app, _, _, cx| {
+                        app.new_tab();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
                 button("details", Icon::Inspector, "", p, false)
-                    .when(self.controller.details_drawer_open, |d| d.bg(p.selection))
+                    .when(self.controller.details_drawer_open, |d| d.bg(p.bg))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.controller.details_drawer_open = !app.controller.details_drawer_open;
                         cx.notify();
@@ -608,7 +612,7 @@ impl TssDesktopApp {
                     .items_center()
                     .gap_2()
                     .px_3()
-                    .h(px(31.))
+                    .h(px(32.))
                     .rounded_md()
                     .cursor_pointer()
                     .when(active, |d| d.bg(p.surface).shadow_sm())
@@ -617,7 +621,7 @@ impl TssDesktopApp {
                         app.switch_tab(i);
                         cx.notify();
                     }))
-                    .child(icon(Icon::Folder, 15., p.accent))
+                    .child(icon(Icon::Folder, 16., p.accent))
                     .child(div().max_w(px(134.)).truncate().child(title))
                     .when(self.tabs.len() > 1, |d| {
                         d.child(
@@ -635,24 +639,22 @@ impl TssDesktopApp {
                     }),
             );
         }
-        div().flex_none().child(header).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .bg(p.bg)
-                .px_3()
-                .py_1()
-                .child(tabs)
-                .child(
-                    button("new-tab", Icon::Add, "", p, false).on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.new_tab();
-                            cx.notify();
-                        },
-                    )),
-                ),
-        )
+        div()
+            .flex_none()
+            .child(header)
+            .when(self.tabs.len() > 1, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .bg(p.bg)
+                        .mx_3()
+                        .rounded(px(12.))
+                        .p_1()
+                        .child(tabs),
+                )
+            })
     }
 
     pub(super) fn open_selected_merge(&mut self) {
@@ -855,7 +857,17 @@ impl TssDesktopApp {
             .min_w_0()
             .text_xs()
             .text_color(color)
-            .child(div().size(px(6.)).rounded_full().flex_none().bg(color))
+            .child(
+                div()
+                    .size(px(7.))
+                    .rounded_full()
+                    .flex_none()
+                    .border_1()
+                    .border_color(color)
+                    .when(!matches!(doc.check_status, CheckStatus::NotChecked), |d| {
+                        d.bg(color)
+                    }),
+            )
             .child(div().truncate().child(status));
         let name = div()
             .truncate()
@@ -867,7 +879,7 @@ impl TssDesktopApp {
             .flex()
             .items_center()
             .min_w_0()
-            .rounded_md()
+            .rounded(px(10.))
             .when(active || checked, |d| d.bg(p.selection))
             .when(!active && !checked, |d| {
                 d.hover(move |s| s.bg(p.surface_hover))
@@ -897,7 +909,7 @@ impl TssDesktopApp {
                 .justify_center()
                 .gap_2()
                 .relative()
-                .h(px(151.))
+                .h(px(164.))
                 .w(gpui::relative(1. / self.columns as f32))
                 .px_2()
                 .child(div().absolute().top_2().left_2().child(checkbox))
@@ -906,21 +918,37 @@ impl TssDesktopApp {
                 .child(badge.max_w_full())
         } else {
             let height = match self.controller.settings.appearance.list_density {
-                ListDensity::Compact => 34.,
+                ListDensity::Compact => 36.,
                 ListDensity::Standard => 44.,
-                ListDensity::Comfortable => 54.,
+                ListDensity::Comfortable => 52.,
             };
             row.h(px(height))
                 .w_full()
                 .px_3()
                 .gap_3()
                 .child(checkbox)
-                .child(icon(Icon::File, 21., file_color(doc.format)))
-                .child(name.flex_1())
+                .child(file_glyph(doc.format, p))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(name)
+                        .children(
+                            SIX_TAGS
+                                .into_iter()
+                                .filter(|(tag, _)| doc.tags.iter().any(|t| t == tag))
+                                .map(|(_, c)| {
+                                    div().size(px(8.)).rounded_full().flex_none().bg(rgb(c))
+                                }),
+                        ),
+                )
                 .when(layout.content >= 660., |d| {
                     d.child(
                         div()
-                            .w(px(112.))
+                            .w(px(124.))
                             .truncate()
                             .text_color(p.text_muted)
                             .child(doc.format.display_name()),
@@ -929,12 +957,14 @@ impl TssDesktopApp {
                 .when(layout.content >= 500., |d| {
                     d.child(
                         div()
-                            .w(px(82.))
+                            .w(px(80.))
+                            .pr_3()
+                            .text_right()
                             .text_color(p.text_muted)
                             .child(file_size(doc.size_bytes)),
                     )
                 })
-                .child(badge.w(px(if layout.content >= 560. { 168. } else { 105. })))
+                .child(badge.w(px(if layout.content >= 560. { 148. } else { 105. })))
         }
     }
 
@@ -1044,17 +1074,22 @@ impl TssDesktopApp {
                     .px_3()
                     .text_xs()
                     .text_color(p.text_muted)
-                    .child(div().w(px(49.)))
+                    .child(div().w(px(46.)))
                     .child(sort("name", "Name", SortColumn::Name).flex_1())
                     .when(layout.content >= 660., |d| {
-                        d.child(div().w(px(112.)).child("Kind"))
+                        d.child(div().w(px(124.)).child("Kind"))
                     })
                     .when(layout.content >= 500., |d| {
-                        d.child(sort("size", "Size", SortColumn::Size).w(px(82.)))
+                        d.child(
+                            sort("size", "Size", SortColumn::Size)
+                                .w(px(80.))
+                                .pr_3()
+                                .justify_end(),
+                        )
                     })
                     .child(
                         div()
-                            .w(px(if layout.content >= 560. { 168. } else { 105. }))
+                            .w(px(if layout.content >= 560. { 148. } else { 105. }))
                             .child(self.controller.label(TextKey::SettingsDocumentChecks)),
                     ),
             );
@@ -1090,14 +1125,13 @@ impl TssDesktopApp {
         let lang = self.controller.settings.language;
         let mut panel = div()
             .id("inspector")
-            .w(px(276.))
+            .w(px(280.))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
             .bg(p.bg)
-            .border_l_1()
-            .border_color(p.border)
-            .p_4()
+            .px_4()
+            .py_5()
             .child(
                 div()
                     .flex()
@@ -1153,14 +1187,19 @@ impl TssDesktopApp {
         else {
             return panel.child(
                 div()
-                    .mt_8()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_3()
-                    .text_color(p.text_muted)
-                    .child(icon(Icon::Inspector, 32., p.text_muted))
-                    .child("Select a document"),
+                    .child(count_plate(self.visible.rows.len()))
+                    .child(
+                        div()
+                            .text_base()
+                            .max_w_full()
+                            .truncate()
+                            .child(self.tab.filter.scope.title(lang)),
+                    )
+                    .child(div().text_color(p.text_muted).child("Select a document")),
             );
         };
         let (status, color) = check_badge(&doc.check_status, lang, p);
@@ -1174,12 +1213,14 @@ impl TssDesktopApp {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .gap_3()
-                        .py_3()
-                        .child(sheet(doc.format))
+                        .gap_2()
+                        .pb_3()
+                        .child(format_plate(doc.format))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .mt_2()
+                                .text_base()
                                 .text_center()
                                 .max_w_full()
                                 .truncate()
@@ -1215,13 +1256,15 @@ impl TssDesktopApp {
                             .id(("assign", i))
                             .px_2()
                             .py_1()
-                            .rounded_md()
+                            .rounded(px(8.))
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .gap_1()
                             .text_xs()
-                            .bg(if set { p.selection } else { p.surface })
+                            .bg(if set { p.accent } else { p.surface })
+                            .text_color(if set { p.accent_text } else { p.text })
+                            .hover(|s| s.opacity(0.8))
                             .child(div().size(px(8.)).rounded_full().bg(rgb(hex)))
                             .child(tag)
                             .on_click(cx.listener(move |app, _, _, cx| {
@@ -1308,7 +1351,7 @@ impl TssDesktopApp {
             .bg(p.surface)
             .p_5()
             .shadow_lg()
-            .rounded_xl()
+            .rounded(px(20.))
             .w(px(405.))
             .max_w_full()
             .flex()
@@ -1317,7 +1360,7 @@ impl TssDesktopApp {
             .child(icon(Icon::Alert, 32., p.warning))
             .child(
                 div()
-                    .text_lg()
+                    .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t(lang, TextKey::CheckIncomplete)),
             )
@@ -1370,7 +1413,7 @@ impl TssDesktopApp {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x10213d55))
+                .bg(rgba(0x17161166))
                 .p_3()
                 .flex()
                 .items_center()
@@ -1414,6 +1457,7 @@ impl TssDesktopApp {
             .flex()
             .flex_col()
             .bg(p.surface)
+            .when(!layout.narrow, |d| d.rounded(px(20.)).overflow_hidden())
             .child(self.toolbar(layout, p, cx))
             .child(self.actions(p, cx))
             .children(self.render_workspace_busy_banner(p, cx))
@@ -1427,7 +1471,6 @@ impl TssDesktopApp {
             .flex()
             .gap_2()
             .items_center()
-            .bg(p.bg)
             .text_xs()
             .text_color(p.text_muted)
             .child(
@@ -1509,7 +1552,18 @@ impl TssDesktopApp {
             .text_color(p.text)
             .bg(p.bg)
             .when(layout.sidebar, |d| d.child(self.sidebar(p, cx)))
-            .child(center)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when(!layout.narrow, |d| {
+                        d.py_2()
+                            .when(!layout.sidebar, |d| d.pl_2())
+                            .when(!layout.inspector, |d| d.pr_2())
+                    })
+                    .child(center),
+            )
             .when(layout.inspector, |d| d.child(self.inspector(p, cx)));
         if let Some(msg) = self.status_message.clone()
             && !self.is_busy
@@ -1563,7 +1617,7 @@ impl TssDesktopApp {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(rgba(0x0b193444))
+                    .bg(rgba(0x17161155))
                     .flex()
                     .when(!side, |d| d.justify_end())
                     .on_mouse_down(

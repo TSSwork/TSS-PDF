@@ -127,7 +127,7 @@ impl TssDesktopApp {
         let bounds: Vec<usize> = self.split_boundaries.iter().copied().collect();
         let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
-        self.status_message = Some(format!("⏳ Checking & splitting {label} in background..."));
+        self.status_message = Some(format!("Checking & splitting {label}…"));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -215,7 +215,7 @@ impl TssDesktopApp {
         let reorder_plan = self.reorder_plan.clone();
         let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
-        self.status_message = Some(format!("⏳ Checking & processing {label} in background..."));
+        self.status_message = Some(format!("Checking & processing {label}…"));
         cx.notify();
 
         let db_path = self.data_dir.join("catalog.sqlite");
@@ -401,7 +401,7 @@ impl TssDesktopApp {
                     .id("org-back")
                     .px_3()
                     .py_1()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
@@ -432,7 +432,7 @@ impl TssDesktopApp {
                     .flex_wrap()
                     .p_1()
                     .bg(p.sidebar_bg)
-                    .rounded_lg()
+                    .rounded(px(14.))
                     .gap_1()
                     .children(tabs.iter().enumerate().map(|(i, (m, key))| {
                         let m = *m;
@@ -441,7 +441,7 @@ impl TssDesktopApp {
                             .id(SharedString::from(format!("org-tab-{i}")))
                             .px_3()
                             .py_1()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(if sel { p.border } else { p.sidebar_bg })
                             .bg(if sel { p.surface } else { p.sidebar_bg })
@@ -461,7 +461,7 @@ impl TssDesktopApp {
                     .id("org-pick-files")
                     .px_3()
                     .py_1()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
@@ -598,7 +598,7 @@ impl TssDesktopApp {
                         div()
                             .px_4()
                             .py_3()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -629,7 +629,7 @@ impl TssDesktopApp {
                                             .id(SharedString::from(format!("move-up-{i}")))
                                             .px_2()
                                             .py_1()
-                                            .rounded(px(7.))
+                                            .rounded(px(9.))
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
@@ -646,7 +646,7 @@ impl TssDesktopApp {
                                             .id(SharedString::from(format!("move-down-{i}")))
                                             .px_2()
                                             .py_1()
-                                            .rounded(px(7.))
+                                            .rounded(px(9.))
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
@@ -668,7 +668,7 @@ impl TssDesktopApp {
                         div()
                             .mt_2()
                             .p_3()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -681,7 +681,7 @@ impl TssDesktopApp {
                                 .mt_2()
                                 .px_4()
                                 .py_2()
-                                .rounded_md()
+                                .rounded(px(10.))
                                 .bg(p.warning)
                                 .text_color(p.accent_text)
                                 .cursor_pointer()
@@ -725,7 +725,7 @@ impl TssDesktopApp {
                                     .id("run-merge-action")
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .when(sources.len() < 2 || self.is_busy, |d| d.opacity(0.45))
@@ -748,7 +748,7 @@ impl TssDesktopApp {
                                     .id("save-merge-as")
                                     .px_4()
                                     .py_2()
-                                    .rounded_md()
+                                    .rounded(px(10.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
@@ -811,7 +811,7 @@ impl TssDesktopApp {
                             .id(SharedString::from(format!("split-after-{page}")))
                             .px_3()
                             .py_2()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(if active { p.accent } else { p.border })
                             .bg(if active { p.accent } else { p.surface })
@@ -831,7 +831,7 @@ impl TssDesktopApp {
             .child(
                 div()
                     .p_3()
-                    .rounded_md()
+                    .rounded(px(10.))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
@@ -847,7 +847,7 @@ impl TssDesktopApp {
                             .id("run-split-btn")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .when(bounds.is_empty() || self.is_busy, |d| d.opacity(0.45))
@@ -866,7 +866,7 @@ impl TssDesktopApp {
                             .id("save-split-remaining")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -891,7 +891,7 @@ impl TssDesktopApp {
                             part.start_page,
                             part.end_page,
                             if part.saved_to.is_some() {
-                                "(Saved ✓)"
+                                "(Saved)"
                             } else {
                                 ""
                             }
@@ -899,7 +899,7 @@ impl TssDesktopApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -913,7 +913,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("save-split-part-{idx}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
@@ -1010,7 +1010,7 @@ impl TssDesktopApp {
                             .id(SharedString::from(format!("mark-p-{page}")))
                             .px_3()
                             .py_2()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(if marked { p.accent } else { p.border })
                             .bg(if marked { p.accent } else { p.surface })
@@ -1037,7 +1037,7 @@ impl TssDesktopApp {
                             .id("run-mark-action")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -1053,7 +1053,7 @@ impl TssDesktopApp {
                             .id("save-single-org")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -1078,7 +1078,7 @@ impl TssDesktopApp {
                             part.start_page,
                             part.end_page,
                             if part.saved_to.is_some() {
-                                "(Saved ✓)"
+                                "(Saved)"
                             } else {
                                 ""
                             }
@@ -1086,7 +1086,7 @@ impl TssDesktopApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -1100,7 +1100,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("save-split-part-{idx}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
@@ -1169,7 +1169,7 @@ impl TssDesktopApp {
                     div()
                         .px_3()
                         .py_2()
-                        .rounded(px(7.))
+                        .rounded(px(9.))
                         .border_1()
                         .border_color(p.border)
                         .bg(p.surface)
@@ -1224,7 +1224,7 @@ impl TssDesktopApp {
                             .id("run-reorder-btn")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -1240,7 +1240,7 @@ impl TssDesktopApp {
                             .id("save-reordered-pdf")
                             .px_4()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -1265,7 +1265,7 @@ impl TssDesktopApp {
                             part.start_page,
                             part.end_page,
                             if part.saved_to.is_some() {
-                                "(Saved ✓)"
+                                "(Saved)"
                             } else {
                                 ""
                             }
@@ -1273,7 +1273,7 @@ impl TssDesktopApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded(px(7.))
+                            .rounded(px(9.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
@@ -1287,7 +1287,7 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("save-split-part-{idx}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded(px(7.))
+                                    .rounded(px(9.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()

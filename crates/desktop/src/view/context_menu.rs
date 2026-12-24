@@ -72,7 +72,7 @@ impl TssDesktopApp {
             .max_h(px((vp_h - y - 8.).max(40.)))
             .overflow_y_scroll()
             .py_1()
-            .rounded_md()
+            .rounded(px(10.))
             .border_1()
             .border_color(p.border)
             .bg(p.surface)
