@@ -1,8 +1,8 @@
 use super::{TssDesktopApp, file_label};
 use crate::theme::Palette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
+    ClipboardItem, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
 use std::path::{Path, PathBuf};
 use tss_checks::DocumentChecker;
@@ -466,6 +466,7 @@ impl TssDesktopApp {
                             .into_any_element()
                     });
 
+                let copy_ocr_text = recognized_text.clone();
                 let result_pane = div()
                     .id("ocr-text-scroll")
                     .flex_1()
@@ -475,6 +476,30 @@ impl TssDesktopApp {
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("ocr-copy-text")
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.bg)
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_ocr_text.clone(),
+                                ));
+                                app.optimize_result_summary =
+                                    Some("Copied recognized text to clipboard.".to_string());
+                                cx.notify();
+                            }))
+                            .child("Copy recognized text"),
+                    )
                     .child(recognized_text);
 
                 div()

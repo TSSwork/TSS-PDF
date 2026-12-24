@@ -1323,6 +1323,91 @@ impl TssDesktopApp {
                 }))
         };
 
+        let has_filters = self.active_source_filter.is_some()
+            || self.active_format_filter.is_some()
+            || self.active_tag_filter.is_some()
+            || !self.search_query.is_empty();
+
+        let filter_bar = has_filters.then(|| {
+            let mut bar = div()
+                .px_3()
+                .py_1()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .border_b_1()
+                .border_color(p.border)
+                .bg(p.surface)
+                .text_xs();
+            if let Some(src) = &self.active_source_filter {
+                bar = bar.child(
+                    div()
+                        .id("chip-clear-src")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(p.surface_hover)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.active_source_filter = None;
+                            cx.notify();
+                        }))
+                        .child(format!("Location: {} ×", file_label(src))),
+                );
+            }
+            if let Some(tag) = &self.active_tag_filter {
+                bar = bar.child(
+                    div()
+                        .id("chip-clear-tag")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(p.surface_hover)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.active_tag_filter = None;
+                            cx.notify();
+                        }))
+                        .child(format!("Tag: {tag} ×")),
+                );
+            }
+            if !self.search_query.is_empty() {
+                bar = bar.child(
+                    div()
+                        .id("chip-clear-search")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(p.surface_hover)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.search_query.clear();
+                            cx.notify();
+                        }))
+                        .child(format!("Search: '{}' ×", self.search_query)),
+                );
+            }
+            bar.child(
+                div()
+                    .id("chip-clear-all")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(p.border)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.active_source_filter = None;
+                        app.active_format_filter = None;
+                        app.active_tag_filter = None;
+                        app.search_query.clear();
+                        cx.notify();
+                    }))
+                    .child("Clear filters"),
+            )
+        });
+
         let center_pane = div()
             .flex_1()
             .h_full()
@@ -1330,6 +1415,7 @@ impl TssDesktopApp {
             .flex_col()
             .bg(p.bg)
             .child(center_header)
+            .children(filter_bar)
             .child(file_area);
 
         let details_pane = if self.controller.details_drawer_open {

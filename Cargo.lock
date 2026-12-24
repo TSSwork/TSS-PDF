@@ -5276,7 +5276,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "tss-catalog"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -5291,7 +5291,7 @@ dependencies = [
 
 [[package]]
 name = "tss-checks"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "lopdf",
@@ -5306,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "tss-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -5317,7 +5317,7 @@ dependencies = [
 
 [[package]]
 name = "tss-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "directories",
  "gpui-pre",
@@ -5334,7 +5334,7 @@ dependencies = [
 
 [[package]]
 name = "tss-engines"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "lopdf",
@@ -5347,14 +5347,14 @@ dependencies = [
 
 [[package]]
 name = "tss-i18n"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tss-pdf"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -5370,7 +5370,7 @@ dependencies = [
 
 [[package]]
 name = "tss-settings"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5382,7 +5382,7 @@ dependencies = [
 
 [[package]]
 name = "tss-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lopdf",
  "serde",
@@ -5400,7 +5400,7 @@ dependencies = [
 
 [[package]]
 name = "tss-workflows"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "image",

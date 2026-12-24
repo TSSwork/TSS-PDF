@@ -1,8 +1,8 @@
 use super::TssDesktopApp;
 use crate::theme::Palette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement,
-    Styled, StyledImage, div, img, px,
+    ClipboardItem, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
 use tss_i18n::{TextKey, t};
 use tss_ui::{AppScreen, OptimizeMode};
@@ -287,7 +287,35 @@ impl TssDesktopApp {
                                     .child(format!("Page {page} Text")),
                             )
                             .child(if searchable {
-                                div().text_sm().child(text).into_any_element()
+                                let copy_text = text.clone();
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("reader-copy-text")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded_sm()
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .bg(p.bg)
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_text.clone(),
+                                                ));
+                                                app.status_message = Some(
+                                                    "Copied page text to clipboard.".to_string(),
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child("Copy page text"),
+                                    )
+                                    .child(div().text_sm().child(text))
+                                    .into_any_element()
                             } else {
                                 div()
                                     .flex()
