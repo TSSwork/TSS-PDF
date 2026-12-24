@@ -133,11 +133,16 @@ impl TssDesktopApp {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
                     .flex_row()
                     .child(
                         div()
+                            .id("settings-sidebar-scroll")
                             .w(px(230.0))
+                            .h_full()
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .p_2()
                             .border_r_1()
                             .border_color(p.border)
@@ -214,7 +219,15 @@ impl TssDesktopApp {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut content = div().flex_1().p_6().flex().flex_col().gap_4();
+        let mut content = div()
+            .id("settings-page-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_6()
+            .flex()
+            .flex_col()
+            .gap_4();
         match category {
             SettingsCategory::GeneralAppearance => {
                 content = content

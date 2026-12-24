@@ -836,6 +836,7 @@ impl TssDesktopApp {
         let sidebar = div()
             .w(sidebar_w)
             .h_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .justify_between()
@@ -845,6 +846,10 @@ impl TssDesktopApp {
             .p_2()
             .child(
                 div()
+                    .id("sidebar-nav-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -1204,6 +1209,7 @@ impl TssDesktopApp {
             div()
                 .id("file-grid-scroll")
                 .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
                 .p_3()
                 .flex()
@@ -1255,6 +1261,7 @@ impl TssDesktopApp {
             div()
                 .id("file-list-scroll")
                 .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -1410,6 +1417,7 @@ impl TssDesktopApp {
 
         let center_pane = div()
             .flex_1()
+            .min_h_0()
             .h_full()
             .flex()
             .flex_col()
@@ -1427,8 +1435,11 @@ impl TssDesktopApp {
                 .and_then(|active| self.controller.documents.iter().find(|d| &d.path == active));
 
             let mut panel = div()
+                .id("details-pane-scroll")
                 .w(px(300.0))
                 .h_full()
+                .min_h_0()
+                .overflow_y_scroll()
                 .border_l_1()
                 .border_color(p.border)
                 .bg(p.surface)
@@ -1663,6 +1674,7 @@ impl TssDesktopApp {
 
         let mut body = div()
             .flex_1()
+            .min_h_0()
             .flex()
             .flex_row()
             .child(sidebar)

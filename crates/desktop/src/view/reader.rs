@@ -240,6 +240,7 @@ impl TssDesktopApp {
                 div()
                     .id("reader-scroll")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .p_6()
                     .flex()

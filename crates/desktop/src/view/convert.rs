@@ -301,7 +301,11 @@ impl TssDesktopApp {
             );
 
         let route_sidebar = div()
+            .id("conv-sidebar-scroll")
             .w(px(210.0))
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .p_2()
             .border_r_1()
             .border_color(p.border)
@@ -503,6 +507,7 @@ impl TssDesktopApp {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
                     .flex_row()
                     .child(route_sidebar)

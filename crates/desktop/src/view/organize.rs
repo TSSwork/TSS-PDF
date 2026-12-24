@@ -320,11 +320,15 @@ impl TssDesktopApp {
 
         div()
             .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .child(
                 div()
+                    .id("merge-cards-scroll")
                     .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .p_4()
                     .flex()
                     .flex_col()
@@ -485,7 +489,10 @@ impl TssDesktopApp {
             });
 
         div()
+            .id("split-body-scroll")
             .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .p_4()
             .flex()
             .flex_col()

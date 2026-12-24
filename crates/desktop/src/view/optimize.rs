@@ -439,7 +439,10 @@ impl TssDesktopApp {
 
                 let is_compact = self.controller.layout == LayoutMode::CompactDrawer;
                 let source_pane = div()
+                    .id("ocr-source-scroll")
                     .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .p_4()
                     .rounded_md()
                     .border_1()
@@ -470,6 +473,7 @@ impl TssDesktopApp {
                 let result_pane = div()
                     .id("ocr-text-scroll")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
                     .rounded_md()
@@ -504,6 +508,7 @@ impl TssDesktopApp {
 
                 div()
                     .flex_1()
+                    .min_h_0()
                     .p_4()
                     .flex()
                     .flex_col()
@@ -574,13 +579,14 @@ impl TssDesktopApp {
                     )
                     .child(if is_compact {
                         if self.ocr_compact_show_result {
-                            div().flex_1().flex().child(result_pane)
+                            div().flex_1().min_h_0().flex().child(result_pane)
                         } else {
-                            div().flex_1().flex().child(source_pane)
+                            div().flex_1().min_h_0().flex().child(source_pane)
                         }
                     } else {
                         div()
                             .flex_1()
+                            .min_h_0()
                             .flex()
                             .flex_row()
                             .gap_4()
