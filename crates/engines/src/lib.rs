@@ -394,7 +394,7 @@ pub fn render_pdf_page_png(
     out_dir: &Path,
 ) -> Result<Option<PathBuf>, EngineError> {
     std::fs::create_dir_all(out_dir)?;
-    let prefix = out_dir.join(format!("preview-p{page_number}"));
+    let prefix = out_dir.join(format!("preview-p{page_number}-d{dpi}"));
     let p_str = page_number.to_string();
     let dpi_str = dpi.to_string();
     let out = match Command::new("pdftoppm")
@@ -409,7 +409,7 @@ pub fn render_pdf_page_png(
     if !out.status.success() {
         return Ok(None);
     }
-    let expected_prefix = format!("preview-p{page_number}-");
+    let expected_prefix = format!("preview-p{page_number}-d{dpi}-");
     let found = std::fs::read_dir(out_dir)?
         .flatten()
         .map(|e| e.path())

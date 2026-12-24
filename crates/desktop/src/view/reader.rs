@@ -271,19 +271,22 @@ impl TssDesktopApp {
                     .gap_4()
                     .child(
                         div()
+                            .id("reader-page-scroll")
                             .flex_1()
+                            .min_h_0()
+                            .overflow_scroll()
                             .p_4()
                             .rounded_md()
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
                             .flex()
-                            .items_center()
+                            .items_start()
                             .justify_center()
                             .child(if let Some(png) = self.reader_preview_png.clone() {
+                                let scaled_w = px(600.0 * (zoom as f32 / 100.0));
                                 img(png)
-                                    .max_w(px(640.0))
-                                    .max_h(px(860.0))
+                                    .w(scaled_w)
                                     .object_fit(ObjectFit::Contain)
                                     .into_any_element()
                             } else {
