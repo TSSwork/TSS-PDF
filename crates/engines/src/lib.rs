@@ -1,0 +1,291 @@
+use lopdf::content::{Content, Operation};
+use lopdf::{Bookmark, Document, Object, ObjectId, Stream, dictionary};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum EngineError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("pdf engine error: {0}")]
+    Pdf(String),
+    #[error("engine unavailable: {0}")]
+    Unavailable(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct PdfValidationInfo {
+    pub page_count: usize,
+    pub page_texts: Vec<String>,
+}
+
+pub trait PdfEngine: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn merge_pdfs(&self, ordered_inputs: &[PathBuf], output: &Path) -> Result<(), EngineError>;
+    fn validate_pdf(&self, path: &Path) -> Result<PdfValidationInfo, EngineError>;
+}
+
+/// Pure-Rust PDF engine powered by `lopdf` — works completely offline with zero external binaries.
+pub struct DefaultPdfEngine;
+
+impl PdfEngine for DefaultPdfEngine {
+    fn name(&self) -> &'static str {
+        "pure-rust-lopdf"
+    }
+
+    fn merge_pdfs(&self, ordered_inputs: &[PathBuf], output: &Path) -> Result<(), EngineError> {
+        if ordered_inputs.is_empty() {
+            return Err(EngineError::Pdf("no input PDFs provided".to_string()));
+        }
+
+        let mut max_id = 1u32;
+        let mut documents_pages: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let mut documents_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let mut merged = Document::with_version("1.5");
+
+        for input_path in ordered_inputs {
+            let mut doc = Document::load(input_path).map_err(|e| {
+                EngineError::Pdf(format!("failed to load {}: {e}", input_path.display()))
+            })?;
+            doc.renumber_objects_with(max_id);
+            max_id = doc.max_id + 1;
+
+            let mut page_ids = Vec::new();
+            for (_, object_id) in doc.get_pages() {
+                page_ids.push(object_id);
+            }
+            for page_id in page_ids {
+                if let Ok(page_obj) = doc.get_object(page_id) {
+                    documents_pages.insert(page_id, page_obj.clone());
+                }
+            }
+            documents_objects.extend(doc.objects);
+        }
+
+        let mut catalog_object: Option<(ObjectId, Object)> = None;
+        let mut pages_object: Option<(ObjectId, Object)> = None;
+
+        for (object_id, object) in documents_objects {
+            match object.type_name().unwrap_or(b"") {
+                b"Catalog" => {
+                    catalog_object = Some((
+                        if let Some((id, _)) = catalog_object {
+                            id
+                        } else {
+                            object_id
+                        },
+                        object,
+                    ));
+                }
+                b"Pages" => {
+                    if let Ok(dictionary) = object.as_dict() {
+                        let mut dictionary = dictionary.clone();
+                        if let Some((_, ref prev)) = pages_object
+                            && let Ok(old_dict) = prev.as_dict()
+                        {
+                            dictionary.extend(old_dict);
+                        }
+                        pages_object = Some((
+                            if let Some((id, _)) = pages_object {
+                                id
+                            } else {
+                                object_id
+                            },
+                            Object::Dictionary(dictionary),
+                        ));
+                    }
+                }
+                b"Page" | b"Outlines" | b"Outline" => {}
+                _ => {
+                    merged.objects.insert(object_id, object);
+                }
+            }
+        }
+
+        let Some((pages_id, pages_obj)) = pages_object else {
+            return Err(EngineError::Pdf(
+                "no Pages root found in inputs".to_string(),
+            ));
+        };
+        let Some((catalog_id, catalog_obj)) = catalog_object else {
+            return Err(EngineError::Pdf(
+                "no Catalog root found in inputs".to_string(),
+            ));
+        };
+
+        // Insert pages in exact order they were added (BTreeMap preserves renumbered ID order!).
+        let mut kids = Vec::new();
+        for (page_id, page_obj) in documents_pages {
+            if let Ok(mut dict) = page_obj.as_dict().cloned() {
+                dict.set("Parent", pages_id);
+                merged.objects.insert(page_id, Object::Dictionary(dict));
+                kids.push(Object::Reference(page_id));
+            }
+        }
+
+        if let Ok(mut pages_dict) = pages_obj.as_dict().cloned() {
+            pages_dict.set("Count", kids.len() as u32);
+            pages_dict.set("Kids", kids);
+            merged
+                .objects
+                .insert(pages_id, Object::Dictionary(pages_dict));
+        }
+
+        if let Ok(mut cat_dict) = catalog_obj.as_dict().cloned() {
+            cat_dict.set("Pages", pages_id);
+            cat_dict.remove(b"Outlines");
+            merged
+                .objects
+                .insert(catalog_id, Object::Dictionary(cat_dict));
+        }
+
+        merged.trailer.set("Root", catalog_id);
+        merged.max_id = merged.objects.len() as u32;
+        merged.renumber_objects();
+        merged.adjust_zero_pages();
+        if let Some(n) = merged.build_outline()
+            && let Ok(Object::Dictionary(dict)) = merged.get_object_mut(catalog_id)
+        {
+            dict.set("Outlines", Object::Reference(n));
+        }
+        let _ = Bookmark::new; // keep import clean if needed
+        merged.compress();
+        merged
+            .save(output)
+            .map_err(|e| EngineError::Pdf(format!("failed to save merged PDF: {e}")))?;
+        Ok(())
+    }
+
+    fn validate_pdf(&self, path: &Path) -> Result<PdfValidationInfo, EngineError> {
+        let doc = Document::load(path)
+            .map_err(|e| EngineError::Pdf(format!("invalid PDF {}: {e}", path.display())))?;
+        let pages = doc.get_pages();
+        let page_count = pages.len();
+        let mut page_texts = Vec::with_capacity(page_count);
+        for page_num in 1..=(page_count as u32) {
+            let text = doc.extract_text(&[page_num]).unwrap_or_default();
+            page_texts.push(text);
+        }
+        Ok(PdfValidationInfo {
+            page_count,
+            page_texts,
+        })
+    }
+}
+
+/// Optional `qpdf` CLI adapter when `qpdf` is installed on the machine.
+pub struct QpdfEngine {
+    pub binary_path: PathBuf,
+}
+
+impl QpdfEngine {
+    pub fn system_default() -> Self {
+        Self {
+            binary_path: PathBuf::from("qpdf"),
+        }
+    }
+
+    pub fn is_available(&self) -> bool {
+        Command::new(&self.binary_path)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+}
+
+impl PdfEngine for QpdfEngine {
+    fn name(&self) -> &'static str {
+        "qpdf"
+    }
+
+    fn merge_pdfs(&self, ordered_inputs: &[PathBuf], output: &Path) -> Result<(), EngineError> {
+        if !self.is_available() {
+            return Err(EngineError::Unavailable("qpdf not installed".to_string()));
+        }
+        let mut cmd = Command::new(&self.binary_path);
+        cmd.arg("--empty").arg("--pages");
+        for input in ordered_inputs {
+            cmd.arg(input);
+        }
+        cmd.arg("--").arg(output);
+        let out = cmd.output()?;
+        if !out.status.success() {
+            return Err(EngineError::Pdf(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_pdf(&self, path: &Path) -> Result<PdfValidationInfo, EngineError> {
+        if self.is_available() {
+            let out = Command::new(&self.binary_path)
+                .arg("--check")
+                .arg(path)
+                .output()?;
+            if !out.status.success() {
+                return Err(EngineError::Pdf(
+                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                ));
+            }
+        }
+        DefaultPdfEngine.validate_pdf(path)
+    }
+}
+
+/// Creates a valid multi-page PDF with identifiable text per page (for fixtures & tests).
+pub fn create_sample_pdf(path: &Path, page_labels: &[&str]) -> Result<(), EngineError> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! {
+            "F1" => font_id,
+        },
+    });
+
+    let mut kids = Vec::new();
+    for label in page_labels {
+        let content = Content {
+            operations: vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 18.into()]),
+                Operation::new("Td", vec![72.into(), 720.into()]),
+                Operation::new("Tj", vec![Object::string_literal(*label)]),
+                Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        });
+        kids.push(page_id.into());
+    }
+
+    let pages = dictionary! {
+        "Type" => "Pages",
+        "Kids" => kids,
+        "Count" => page_labels.len() as i64,
+    };
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.compress();
+    doc.save(path)
+        .map_err(|e| EngineError::Pdf(format!("failed to create sample PDF: {e}")))?;
+    Ok(())
+}

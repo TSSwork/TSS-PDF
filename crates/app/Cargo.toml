@@ -1,0 +1,15 @@
+[package]
+name = "tss-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tss-core.workspace = true
+tss-catalog.workspace = true
+tss-checks.workspace = true
+tss-engines.workspace = true
+tss-workflows.workspace = true
+tss-ui.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

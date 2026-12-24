@@ -1,0 +1,18 @@
+[package]
+name = "tss-checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tss-core.workspace = true
+tss-catalog.workspace = true
+chrono.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+lopdf.workspace = true
