@@ -131,6 +131,41 @@ impl MalwareScanner for ClamScanAdapter {
             };
         }
         let (_, _, outdated) = self.detect_definitions_info();
+
+        // Fast path: when using the system ClamAV database, try `clamdscan --fdpass` first.
+        // If a local clamd daemon is running, scans complete in <50ms instead of ~6s.
+        // Any daemon/socket error (exit code 2 or missing binary) seamlessly falls back to `clamscan`.
+        if self.database_dir == Path::new("/var/lib/clamav")
+            && let Ok(out) = Command::new("clamdscan")
+                .arg("--no-summary")
+                .arg("--infected")
+                .arg("--fdpass")
+                .arg(path)
+                .output()
+        {
+            match out.status.code() {
+                Some(0) => {
+                    return ScanVerdict::Clean {
+                        definitions_outdated: outdated,
+                    };
+                }
+                Some(1) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let threat = stdout
+                        .lines()
+                        .find_map(|line| {
+                            line.rsplit_once(": ")
+                                .map(|(_, rest)| rest.trim_end_matches(" FOUND").trim().to_string())
+                        })
+                        .unwrap_or_else(|| "Malware.Detected".to_string());
+                    return ScanVerdict::Threat {
+                        threat_name: threat,
+                    };
+                }
+                _ => {} // Daemon unavailable; fall through to standalone `clamscan`.
+            }
+        }
+
         let output = Command::new(&self.binary_path)
             .arg("--no-summary")
             .arg("--infected")

@@ -97,6 +97,32 @@ impl PhoneReceiveSession {
         Ok(self.process_stream(&mut stream))
     }
 
+    /// Creates a cloneable background acceptor that serves GET (upload form) and one POST upload
+    /// until an upload is received, the session is cancelled, or the TTL expires.
+    pub fn start_background_acceptor(&self) -> Result<PhoneAcceptor, WorkflowError> {
+        let Some(listener) = &self.listener else {
+            return Err(WorkflowError::InvalidOperation(
+                "receiver already stopped".to_string(),
+            ));
+        };
+        let cloned = listener.try_clone().map_err(tss_core::CoreError::from)?;
+        cloned
+            .set_nonblocking(true)
+            .map_err(tss_core::CoreError::from)?;
+        Ok(PhoneAcceptor {
+            listener: cloned,
+            computer_name: self.computer_name.clone(),
+            token: self.token.clone(),
+            language: self.language,
+            expires_at: self.expires_at,
+            max_upload_bytes: self.max_upload_bytes,
+            temp_dir_path: self.temp_dir.path.clone(),
+            consumed: Arc::clone(&self.consumed),
+            cancelled: Arc::clone(&self.cancelled),
+            state: Arc::clone(&self.state),
+        })
+    }
+
     fn process_stream(&self, stream: &mut TcpStream) -> u16 {
         let mut buf = vec![0u8; self.max_upload_bytes + 8192];
         let mut total = 0usize;
@@ -271,6 +297,149 @@ impl PhoneReceiveSession {
         *self.state.lock().unwrap() = PhoneSessionState::Cancelled;
         self.listener.take();
         self.temp_dir.cleanup();
+    }
+}
+
+/// Owned, `Send`-safe background HTTP listener for a `PhoneReceiveSession`.
+pub struct PhoneAcceptor {
+    listener: TcpListener,
+    computer_name: String,
+    token: String,
+    language: Language,
+    expires_at: DateTime<Utc>,
+    max_upload_bytes: usize,
+    temp_dir_path: PathBuf,
+    consumed: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    state: Arc<Mutex<PhoneSessionState>>,
+}
+
+impl PhoneAcceptor {
+    /// Runs until a valid PDF is received, the session is cancelled, or it expires.
+    pub fn run_until_done(self) -> PhoneSessionState {
+        loop {
+            if self.cancelled.load(Ordering::SeqCst) {
+                return PhoneSessionState::Cancelled;
+            }
+            if Utc::now() > self.expires_at {
+                let mut st = self.state.lock().unwrap();
+                if matches!(*st, PhoneSessionState::WaitingForUpload) {
+                    *st = PhoneSessionState::Expired;
+                }
+                return st.clone();
+            }
+            if self.consumed.load(Ordering::SeqCst) {
+                return self.state.lock().unwrap().clone();
+            }
+            match self.listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                    self.process_stream(&mut stream);
+                    if self.consumed.load(Ordering::SeqCst) {
+                        return self.state.lock().unwrap().clone();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(_) => {
+                    return self.state.lock().unwrap().clone();
+                }
+            }
+        }
+    }
+
+    fn process_stream(&self, stream: &mut TcpStream) {
+        let mut buf = vec![0u8; self.max_upload_bytes + 8192];
+        let mut total = 0usize;
+        let mut header_end = None;
+        let mut content_length = 0usize;
+
+        while total < buf.len() {
+            match stream.read(&mut buf[total..]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total += n;
+                    if header_end.is_none()
+                        && let Some(pos) = find_header_end(&buf[..total])
+                    {
+                        header_end = Some(pos);
+                        let headers = String::from_utf8_lossy(&buf[..pos]);
+                        content_length = parse_content_length(&headers).unwrap_or(0);
+                    }
+                    if let Some(hend) = header_end
+                        && total >= hend + content_length
+                    {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        let Some(hend) = header_end else {
+            write_http_response(stream, 400, "Bad Request");
+            return;
+        };
+        let header_str = String::from_utf8_lossy(&buf[..hend]);
+        let mut lines = header_str.lines();
+        let request_line = lines.next().unwrap_or("");
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("");
+
+        if self.cancelled.load(Ordering::SeqCst) || Utc::now() > self.expires_at {
+            write_http_response(stream, 410, "Session expired or cancelled");
+            return;
+        }
+        let expected_path = format!("/upload/{}", self.token);
+        if path != expected_path {
+            write_http_response(stream, 404, "Not Found");
+            return;
+        }
+        if method == "GET" {
+            let choose = t(self.language, TextKey::PhoneChoosePdf);
+            let send = t(self.language, TextKey::PhoneSendPdf);
+            let page = format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title></head>\
+                 <body><h1>{}</h1><form method=\"POST\" action=\"/upload/{}\">\
+                 <label>{}</label><input type=\"file\" accept=\"application/pdf\" name=\"file\">\
+                 <button type=\"submit\">{}</button></form></body></html>",
+                self.computer_name, self.computer_name, self.token, choose, send
+            );
+            write_http_response(stream, 200, &page);
+            return;
+        }
+        if method != "POST" {
+            write_http_response(stream, 405, "Method Not Allowed");
+            return;
+        }
+        if content_length > self.max_upload_bytes {
+            write_http_response(stream, 413, "File exceeds upload limit");
+            return;
+        }
+        if self.consumed.swap(true, Ordering::SeqCst) {
+            write_http_response(stream, 409, "Session already used");
+            return;
+        }
+
+        let body = &buf[hend..total.min(hend + content_length)];
+        let display_filename =
+            parse_display_filename(&header_str).unwrap_or_else(|| "phone-upload.pdf".to_string());
+        let staged_path = self
+            .temp_dir_path
+            .join(format!("received-{}.pdf", Uuid::new_v4().simple()));
+        if fs::write(&staged_path, body).is_err() {
+            write_http_response(stream, 500, "Failed to stage upload");
+            return;
+        }
+        *self.state.lock().unwrap() = PhoneSessionState::ReceivedAndStaged {
+            display_filename,
+            staged_path,
+            size_bytes: body.len() as u64,
+        };
+        write_http_response(stream, 200, "PDF received by TSS PDF");
     }
 }
 

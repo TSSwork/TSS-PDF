@@ -1,17 +1,18 @@
 use super::TssDesktopApp;
 use crate::theme::Palette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, px,
+    ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use std::path::PathBuf;
-use tss_checks::DocumentChecker;
+use tss_checks::{DocumentChecker, OpeningDecision};
+use tss_core::{ActionKind, atomic_commit_file};
 use tss_i18n::{TextKey, t};
 use tss_ui::{AppScreen, OrganizeMode};
 use tss_workflows::phone::{PhoneReceiveSession, PhoneSessionState};
 
 impl TssDesktopApp {
-    pub(crate) fn open_phone_receive_screen(&mut self) {
+    pub(crate) fn open_phone_receive_screen(&mut self, cx: &mut Context<Self>) {
         if let Some(old) = self.phone_session.take() {
             old.cancel_and_cleanup();
         }
@@ -24,7 +25,37 @@ impl TssDesktopApp {
             &self.temp_store,
         ) {
             Ok(session) => {
-                self.phone_status = Some("Waiting for one PDF from phone browser...".to_string());
+                self.phone_status =
+                    Some("Listening on local receiver — waiting for one PDF...".to_string());
+                if let Ok(acceptor) = session.start_background_acceptor() {
+                    let bg = cx.background_executor().clone();
+                    cx.spawn(async move |this, cx| {
+                        let final_state = bg.spawn(async move { acceptor.run_until_done() }).await;
+                        let _ = this.update(cx, |app, cx| {
+                            match final_state {
+                                PhoneSessionState::ReceivedAndStaged {
+                                    display_filename,
+                                    size_bytes,
+                                    ..
+                                } => {
+                                    app.phone_status = Some(format!(
+                                        "Received {display_filename} ({} KB). Choose Add to library or Open in Organize PDF.",
+                                        size_bytes.div_ceil(1024)
+                                    ));
+                                }
+                                PhoneSessionState::Expired => {
+                                    app.phone_status = Some(
+                                        "Session expired. Click New QR session to start again."
+                                            .to_string(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
                 self.phone_session = Some(session);
             }
             Err(e) => {
@@ -127,15 +158,19 @@ impl TssDesktopApp {
                             .border_color(p.border)
                             .cursor_pointer()
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.open_phone_receive_screen();
+                                app.open_phone_receive_screen(cx);
                                 cx.notify();
                             }))
                             .child("New QR session"),
                     ),
             )
+            .children(self.render_workspace_busy_banner(p, cx))
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
+                    .id("phone-body-scroll")
+                    .overflow_y_scroll()
                     .p_6()
                     .flex()
                     .flex_col()
@@ -147,7 +182,31 @@ impl TssDesktopApp {
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
-                            .child(qr_info),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(qr_info)
+                            .children(self.phone_session.as_ref().map(|s| {
+                                let url = s.qr_url(None);
+                                div()
+                                    .id("phone-copy-url")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            url.clone(),
+                                        ));
+                                        app.phone_status =
+                                            Some(format!("Copied receiver URL: {url}"));
+                                        cx.notify();
+                                    }))
+                                    .child("Copy URL")
+                            })),
                     )
                     .child(
                         div()
@@ -203,7 +262,7 @@ impl TssDesktopApp {
                                     }))
                                     .child(t(lang, TextKey::PhoneOpenInOrganize))
                             }))
-                            .children(staged_path.is_some().then(|| {
+                            .children(staged_path.map(|staged| {
                                 div()
                                     .id("phone-add-library")
                                     .px_4()
@@ -212,53 +271,125 @@ impl TssDesktopApp {
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|app, _, _, cx| {
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if app.is_busy {
+                                            return;
+                                        }
                                         let dir = app
                                             .sources
                                             .first()
                                             .map(|s| s.root_path.clone())
                                             .unwrap_or_else(|| PathBuf::from("."));
+                                        let staged_clone = staged.clone();
                                         let rx =
                                             cx.prompt_for_new_path(&dir, Some("phone-received.pdf"));
                                         cx.spawn(async move |this, cx| {
                                             if let Ok(Ok(Some(dest))) = rx.await {
-                                                let _ = this.update(cx, |app, cx| {
-                                                    let checker = DocumentChecker::new(
+                                                let setup = this.update(cx, |app, cx| {
+                                                    app.is_busy = true;
+                                                    app.busy_filename =
+                                                        Some("phone-received.pdf".to_string());
+                                                    app.phone_status = Some(
+                                                        "⏳ Running Document Checks before adding to library..."
+                                                            .to_string(),
+                                                    );
+                                                    cx.notify();
+                                                    (
+                                                        app.data_dir.join("catalog.sqlite"),
                                                         app.scanner(),
                                                         app.temp_store.clone(),
-                                                    );
-                                                    let res = app.phone_session.as_ref().map(|s| {
-                                                        s.add_to_library(
-                                                            Some(&mut app.catalog),
-                                                            &checker,
-                                                            &dest,
-                                                        )
-                                                    });
-                                                    match res {
-                                                        Some(Ok(())) => {
-                                                            if let Some(parent) = dest.parent() {
-                                                                let _ = app
-                                                                    .controller
-                                                                    .refresh_location(
-                                                                        &mut app.catalog,
-                                                                        parent,
-                                                                    );
-                                                            }
-                                                            app.reload_catalog_state();
-                                                            app.phone_status = Some(format!(
-                                                                "Added to library: {}",
-                                                                dest.display()
-                                                            ));
-                                                        }
-                                                        Some(Err(e)) => {
-                                                            app.phone_status = Some(format!(
-                                                                "Cannot add to library: {e}"
-                                                            ));
-                                                        }
-                                                        None => {}
-                                                    }
-                                                    cx.notify();
+                                                        cx.background_executor().clone(),
+                                                    )
                                                 });
+                                                if let Ok((db_path, scanner, temp_store, bg)) =
+                                                    setup
+                                                {
+                                                    let dest_clone = dest.clone();
+                                                    let res = bg
+                                                        .spawn(async move {
+                                                            let mut cat =
+                                                                tss_catalog::Catalog::open(&db_path)
+                                                                    .ok();
+                                                            let checker = DocumentChecker::new(
+                                                                scanner,
+                                                                temp_store,
+                                                            );
+                                                            let decision = checker
+                                                                .check_for_action(
+                                                                    cat.as_mut(),
+                                                                    &staged_clone,
+                                                                    ActionKind::AddToLibrary,
+                                                                    None,
+                                                                )
+                                                                .map_err(|e| e.to_string())?;
+                                                            match decision {
+                                                                OpeningDecision::Permitted {
+                                                                    input,
+                                                                    opened_without_completed_check:
+                                                                        false,
+                                                                    ..
+                                                                } => atomic_commit_file(
+                                                                    &input.snapshot_path,
+                                                                    &dest_clone,
+                                                                    &[],
+                                                                )
+                                                                .map_err(|e| e.to_string()),
+                                                                OpeningDecision::BlockedThreat {
+                                                                    threat_name,
+                                                                    ..
+                                                                } => Err(format!(
+                                                                    "BLOCKED: Threat '{threat_name}' detected."
+                                                                )),
+                                                                OpeningDecision::NeedsConfirmation {
+                                                                    detail,
+                                                                    ..
+                                                                } => Err(format!(
+                                                                    "Cannot add to library: check incomplete ({detail})."
+                                                                )),
+                                                                OpeningDecision::RejectedUnsupported {
+                                                                    reason,
+                                                                    ..
+                                                                } => Err(format!(
+                                                                    "Unsupported file: {reason}"
+                                                                )),
+                                                                OpeningDecision::Permitted { .. } => {
+                                                                    Err(
+                                                                        "Add to library requires a completed eligible check."
+                                                                            .to_string(),
+                                                                    )
+                                                                }
+                                                            }
+                                                        })
+                                                        .await;
+                                                    let _ = this.update(cx, |app, cx| {
+                                                        app.is_busy = false;
+                                                        app.busy_filename = None;
+                                                        match res {
+                                                            Ok(()) => {
+                                                                if let Some(parent) = dest.parent()
+                                                                {
+                                                                    let _ = app
+                                                                        .controller
+                                                                        .refresh_location(
+                                                                            &mut app.catalog,
+                                                                            parent,
+                                                                        );
+                                                                }
+                                                                app.reload_catalog_state();
+                                                                app.phone_status = Some(format!(
+                                                                    "Added to library: {}",
+                                                                    dest.display()
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                app.phone_status = Some(format!(
+                                                                    "Cannot add to library: {e}"
+                                                                ));
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                }
                                             }
                                         })
                                         .detach();

@@ -1445,7 +1445,7 @@ impl TssDesktopApp {
                     .bg(p.surface)
                     .cursor_pointer()
                     .on_click(cx.listener(|app, _, _, cx| {
-                        app.open_phone_receive_screen();
+                        app.open_phone_receive_screen(cx);
                         cx.notify();
                     }))
                     .child(t(lang, TextKey::ReceiveFromPhone))
