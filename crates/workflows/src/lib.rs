@@ -1,5 +1,9 @@
+pub mod convert;
 pub mod excel;
 pub mod ocr;
+pub mod optimize;
+pub mod organize;
+pub mod phone;
 pub mod reader;
 
 use std::path::{Path, PathBuf};
@@ -47,6 +51,17 @@ pub enum WorkflowError {
         "some selected pages did not complete OCR; explicit partial save confirmation required"
     )]
     PartialOcrConfirmationRequired,
+    #[error("invalid operation: {0}")]
+    InvalidOperation(String),
+    #[error(
+        "digital signature detected in {signed_paths:?}; confirmation required before {action}"
+    )]
+    SignedInputConfirmationRequired {
+        signed_paths: Vec<PathBuf>,
+        action: String,
+    },
+    #[error("protected copy confirmation required: {0}")]
+    ProtectedCopyConfirmationRequired(String),
 }
 
 #[derive(Debug)]

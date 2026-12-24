@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 tss-core.workspace = true
+tss-i18n.workspace = true
 tss-catalog.workspace = true
 tss-checks.workspace = true
 tss-engines.workspace = true
@@ -16,4 +17,6 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 lopdf.workspace = true
+zip.workspace = true

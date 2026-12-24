@@ -1,3 +1,4 @@
+pub mod conversions;
 pub mod ocr;
 pub mod office;
 
@@ -291,4 +292,95 @@ pub fn create_sample_pdf(path: &Path, page_labels: &[&str]) -> Result<(), Engine
     doc.save(path)
         .map_err(|e| EngineError::Pdf(format!("failed to create sample PDF: {e}")))?;
     Ok(())
+}
+
+/// Page reference for Split, Remove, Extract, and Reorder operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageRef {
+    pub source_index: usize,
+    pub page_number: usize, // 1-based
+}
+
+/// Builds a new PDF containing exactly the referenced pages in exact requested order.
+pub fn assemble_page_plan(
+    sources: &[PathBuf],
+    plan: &[PageRef],
+    output: &Path,
+) -> Result<(), EngineError> {
+    if plan.is_empty() {
+        return Err(EngineError::Pdf("output page plan is empty".to_string()));
+    }
+
+    // Load each source once and extract each requested page into a clean single-page PDF,
+    // then merge in exact plan order. This handles reordering, extraction, removal, and splits
+    // across one or multiple sources without rasterizing!
+    let loaded: Vec<Document> = sources
+        .iter()
+        .map(|p| {
+            Document::load(p)
+                .map_err(|e| EngineError::Pdf(format!("failed to load {}: {e}", p.display())))
+        })
+        .collect::<Result<_, _>>()?;
+
+    let tmp = tempfile::TempDir::new()?;
+    let mut single_pages = Vec::with_capacity(plan.len());
+
+    for (idx, page_ref) in plan.iter().enumerate() {
+        let doc = loaded.get(page_ref.source_index).ok_or_else(|| {
+            EngineError::Pdf(format!("invalid source_index {}", page_ref.source_index))
+        })?;
+        let pages = doc.get_pages();
+        let total = pages.len();
+        if page_ref.page_number == 0 || page_ref.page_number > total {
+            return Err(EngineError::Pdf(format!(
+                "page {} out of range (1..={total})",
+                page_ref.page_number
+            )));
+        }
+        let mut single = doc.clone();
+        let to_delete: Vec<u32> = (1..=(total as u32))
+            .filter(|&p| p as usize != page_ref.page_number)
+            .collect();
+        if !to_delete.is_empty() {
+            single.delete_pages(&to_delete);
+        }
+        single.prune_objects();
+        let p_path = tmp.path().join(format!("p-{idx:05}.pdf"));
+        single
+            .save(&p_path)
+            .map_err(|e| EngineError::Pdf(format!("save temp page: {e}")))?;
+        single_pages.push(p_path);
+    }
+
+    DefaultPdfEngine.merge_pdfs(&single_pages, output)
+}
+
+/// Structural lossless PDF optimization (prune unused objects + compress streams).
+pub fn compress_pdf_lossless(input: &Path, output: &Path) -> Result<(u64, u64), EngineError> {
+    let orig_size = std::fs::metadata(input)?.len();
+    let mut doc = Document::load(input)
+        .map_err(|e| EngineError::Pdf(format!("failed to load PDF for compression: {e}")))?;
+    doc.prune_objects();
+    doc.renumber_objects();
+    doc.compress();
+    doc.save(output)
+        .map_err(|e| EngineError::Pdf(format!("failed to save compressed PDF: {e}")))?;
+    let new_size = std::fs::metadata(output)?.len();
+    Ok((orig_size, new_size))
+}
+
+/// Attempts structural recovery of a damaged PDF and writes a candidate copy.
+pub fn attempt_repair_pdf(input: &Path, output: &Path) -> Result<Vec<String>, EngineError> {
+    let mut doc = Document::load(input)
+        .map_err(|e| EngineError::Pdf(format!("could not recover PDF structure: {e}")))?;
+    let mut warnings = Vec::new();
+    let pruned = doc.prune_objects();
+    if !pruned.is_empty() {
+        warnings.push(format!("Removed {} unreferenced objects", pruned.len()));
+    }
+    doc.renumber_objects();
+    doc.compress();
+    doc.save(output)
+        .map_err(|e| EngineError::Pdf(format!("failed to write repaired copy: {e}")))?;
+    Ok(warnings)
 }
