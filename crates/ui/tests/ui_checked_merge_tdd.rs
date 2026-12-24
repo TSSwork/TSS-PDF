@@ -5,7 +5,7 @@ use tss_catalog::Catalog;
 use tss_checks::{DocumentChecker, MalwareScanner, ScanVerdict};
 use tss_core::{CheckConfigIdentity, TempJobStore};
 use tss_engines::{DefaultPdfEngine, PdfEngine, create_sample_pdf};
-use tss_ui::{AppController, AppScreen};
+use tss_ui::{AppController, AppScreen, OrganizeMode};
 
 struct CleanScanner;
 
@@ -59,7 +59,7 @@ fn tdd_5_ui_checked_merge_and_tools_launcher_restore_library_context() {
 
     // Route 1: start from two checked files.
     ui.open_merge_from_checked().unwrap();
-    assert_eq!(ui.screen, AppScreen::MergeWorkspace);
+    assert_eq!(ui.screen, AppScreen::OrganizeWorkspace(OrganizeMode::Merge));
     ui.reorder_merge_move_earlier(1); // B before A
     ui.run_merge(&mut catalog, &checker, &engine, &temp_store, &[])
         .unwrap();
@@ -84,7 +84,7 @@ fn tdd_5_ui_checked_merge_and_tools_launcher_restore_library_context() {
 
     // Route 2: start from Tools -> Merge PDFs with picked files.
     ui.open_merge_from_tools_launcher(vec![pdf_a.clone(), pdf_b.clone()]);
-    assert_eq!(ui.screen, AppScreen::MergeWorkspace);
+    assert_eq!(ui.screen, AppScreen::OrganizeWorkspace(OrganizeMode::Merge));
     ui.run_merge(&mut catalog, &checker, &engine, &temp_store, &[])
         .unwrap();
     let saved_copy_2 = docs_dir.join("merged-from-tools.pdf");

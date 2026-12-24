@@ -26,14 +26,45 @@ impl LayoutMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrganizeMode {
+    Merge,
+    Split,
+    Remove,
+    Extract,
+    Reorder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptimizeMode {
+    Compress,
+    Repair,
+    Ocr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConvertRoute {
+    JpgToPdf,
+    WordToPdf,
+    ExcelToPdf,
+    PowerPointToPdf,
+    HtmlToPdf,
+    PdfToJpg,
+    PdfToWord,
+    PdfToExcel,
+    PdfToPowerPoint,
+    PdfToPdfA,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppScreen {
     FirstLaunchLanguagePicker,
     Library,
     Reader,
-    MergeWorkspace,
-    OcrWorkspace,
-    ExcelToPdfWorkspace,
+    OrganizeWorkspace(OrganizeMode),
+    OptimizeWorkspace(OptimizeMode),
+    ConvertWorkspace(ConvertRoute),
+    PhoneReceive,
     Settings(SettingsCategory),
 }
 
@@ -172,14 +203,14 @@ impl AppController {
         }
         self.merge_session = Some(MergeSession::new(ordered));
         self.prepared_merge = None;
-        self.screen = AppScreen::MergeWorkspace;
+        self.screen = AppScreen::OrganizeWorkspace(OrganizeMode::Merge);
         Ok(())
     }
 
     pub fn open_merge_from_tools_launcher(&mut self, picked_files: Vec<PathBuf>) {
         self.merge_session = Some(MergeSession::new(picked_files));
         self.prepared_merge = None;
-        self.screen = AppScreen::MergeWorkspace;
+        self.screen = AppScreen::OrganizeWorkspace(OrganizeMode::Merge);
     }
 
     pub fn reorder_merge_move_earlier(&mut self, index: usize) {

@@ -1,0 +1,559 @@
+use super::{TssDesktopApp, file_label};
+use crate::theme::Palette;
+use gpui::{
+    Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
+};
+use std::path::{Path, PathBuf};
+use tss_checks::DocumentChecker;
+use tss_engines::DefaultPdfEngine;
+use tss_engines::ocr::TesseractAdapter;
+use tss_i18n::{TextKey, t};
+use tss_ui::{AppScreen, OptimizeMode};
+use tss_workflows::ocr::{OcrSession, PageOcrState};
+use tss_workflows::optimize::{CompressOutcome, RepairOutcome, run_compress_pdf, run_repair_pdf};
+
+impl TssDesktopApp {
+    fn prompt_pick_optimize_pdf(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a PDF".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.optimize_source = Some(path);
+                    app.optimize_result_summary = None;
+                    app.ocr_session = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn execute_compress(&mut self) {
+        let Some(src) = self.optimize_source.clone() else {
+            self.optimize_result_summary = Some("Choose a PDF first.".to_string());
+            return;
+        };
+        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
+        let engine = DefaultPdfEngine;
+        match run_compress_pdf(
+            Some(&mut self.catalog),
+            &checker,
+            &engine,
+            &self.temp_store,
+            &src,
+            None,
+            None,
+        ) {
+            Ok(CompressOutcome::SmallerCopyReady {
+                output,
+                original_bytes,
+                compressed_bytes,
+            }) => {
+                let saved_pct =
+                    100.0 * (1.0 - (compressed_bytes as f64 / original_bytes.max(1) as f64));
+                self.prepared_single = Some(output);
+                self.optimize_result_summary = Some(format!(
+                    "Smaller copy ready: {} KB → {} KB ({saved_pct:.1}% smaller). Click Save As.",
+                    original_bytes.div_ceil(1024),
+                    compressed_bytes.div_ceil(1024)
+                ));
+            }
+            Ok(CompressOutcome::NoReductionAchieved {
+                original_bytes,
+                candidate_bytes,
+            }) => {
+                self.prepared_single = None;
+                self.optimize_result_summary = Some(format!(
+                    "No reduction achieved (original {} KB, candidate {} KB). Original kept.",
+                    original_bytes.div_ceil(1024),
+                    candidate_bytes.div_ceil(1024)
+                ));
+            }
+            Err(e) => self.optimize_result_summary = Some(format!("Couldn't compress: {e}")),
+        }
+        self.reload_catalog_state();
+    }
+
+    fn execute_repair(&mut self) {
+        let Some(src) = self.optimize_source.clone() else {
+            self.optimize_result_summary = Some("Choose a PDF first.".to_string());
+            return;
+        };
+        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
+        let engine = DefaultPdfEngine;
+        match run_repair_pdf(
+            Some(&mut self.catalog),
+            &checker,
+            &engine,
+            &self.temp_store,
+            &src,
+            None,
+        ) {
+            Ok(RepairOutcome::NoRepairNeeded { page_count }) => {
+                self.prepared_single = None;
+                self.optimize_result_summary =
+                    Some(format!("No repair needed ({page_count} readable pages)."));
+            }
+            Ok(RepairOutcome::RecoveredCopyReady { output }) => {
+                let pages = output.page_count;
+                self.prepared_single = Some(output);
+                self.optimize_result_summary = Some(format!(
+                    "Recovered copy ready ({pages} pages). Click Save As."
+                ));
+            }
+            Ok(RepairOutcome::RecoveredWithWarnings { output, warnings }) => {
+                let pages = output.page_count;
+                self.prepared_single = Some(output);
+                self.optimize_result_summary = Some(format!(
+                    "Recovered with warnings ({pages} pages readable): {}",
+                    warnings.join("; ")
+                ));
+            }
+            Ok(RepairOutcome::CouldNotRecover { reason }) => {
+                self.prepared_single = None;
+                self.optimize_result_summary = Some(format!("Couldn't recover: {reason}"));
+            }
+            Err(e) => self.optimize_result_summary = Some(format!("Repair failed: {e}")),
+        }
+        self.reload_catalog_state();
+    }
+
+    fn execute_ocr(&mut self) {
+        let Some(src) = self.optimize_source.clone() else {
+            self.optimize_result_summary = Some("Choose a PDF first.".to_string());
+            return;
+        };
+        let langs: Vec<String> = self.ocr_languages.iter().cloned().collect();
+        if langs.is_empty() {
+            self.optimize_result_summary =
+                Some("Select at least one OCR language (eng, sin, or tam).".to_string());
+            return;
+        }
+        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
+        let engine = DefaultPdfEngine;
+        let session = match OcrSession::open(
+            Some(&mut self.catalog),
+            &checker,
+            &engine,
+            &src,
+            langs,
+            None,
+            None,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                self.optimize_result_summary = Some(format!("OCR check failed: {e}"));
+                self.reload_catalog_state();
+                return;
+            }
+        };
+        self.reload_catalog_state();
+        if session.already_searchable {
+            self.ocr_session = Some(session);
+            self.optimize_result_summary =
+                Some("Already searchable — existing text shown.".to_string());
+            return;
+        }
+
+        let pack_mgr = self.pack_manager();
+        let tess = TesseractAdapter::system_default();
+        let mut session = session;
+        match session.run_ocr(&tess, &pack_mgr, None) {
+            Ok(count) => {
+                self.optimize_result_summary = Some(format!(
+                    "Processed {count} page(s). Review recognized text and click Save searchable PDF."
+                ));
+            }
+            Err(e) => {
+                self.optimize_result_summary = Some(format!("OCR stopped: {e}"));
+            }
+        }
+        self.ocr_selected_page = 1;
+        self.ocr_session = Some(session);
+    }
+
+    fn prompt_save_ocr_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.ocr_session.as_ref() else {
+            return;
+        };
+        let engine = DefaultPdfEngine;
+        let prepared = match session.prepare_searchable_pdf(&engine, &self.temp_store, true) {
+            Ok(p) => p,
+            Err(e) => {
+                self.optimize_result_summary = Some(format!("Cannot save searchable PDF: {e}"));
+                return;
+            }
+        };
+        let dir = self
+            .optimize_source
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some("Report-searchable.pdf"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(dest))) = rx.await {
+                let res = prepared.save_as(&dest);
+                prepared.discard();
+                let _ = this.update(cx, |app, cx| {
+                    match res {
+                        Ok(()) => {
+                            if let Some(parent) = dest.parent() {
+                                let _ = app.controller.refresh_location(&mut app.catalog, parent);
+                            }
+                            app.reload_catalog_state();
+                            app.optimize_result_summary =
+                                Some(format!("Saved searchable PDF to {}", dest.display()));
+                        }
+                        Err(e) => {
+                            app.optimize_result_summary = Some(format!("Save failed: {e}"));
+                        }
+                    }
+                    cx.notify();
+                });
+            } else {
+                prepared.discard();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn render_optimize_workspace(
+        &self,
+        mode: OptimizeMode,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let lang = self.controller.settings.language;
+        let tabs = [
+            (OptimizeMode::Compress, TextKey::CompressPdf),
+            (OptimizeMode::Repair, TextKey::RepairPdf),
+            (OptimizeMode::Ocr, TextKey::OcrPdf),
+        ];
+
+        let header =
+            div()
+                .h(px(48.0))
+                .px_4()
+                .flex()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(p.border)
+                .bg(p.surface)
+                .child(
+                    div()
+                        .id("opt-back")
+                        .px_3()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(p.border)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.controller.screen = AppScreen::Library;
+                            if let Some(o) = app.prepared_single.take() {
+                                o.discard();
+                            }
+                            cx.notify();
+                        }))
+                        .child(format!("‹ {}", t(lang, TextKey::BackToLibrary))),
+                )
+                .child(div().flex().gap_2().children(tabs.iter().enumerate().map(
+                    |(i, (m, key))| {
+                        let m = *m;
+                        let sel = m == mode;
+                        div()
+                            .id(SharedString::from(format!("opt-tab-{i}")))
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if sel { p.accent } else { p.border })
+                            .bg(if sel { p.accent } else { p.bg })
+                            .text_color(if sel { p.accent_text } else { p.text })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.controller.screen = AppScreen::OptimizeWorkspace(m);
+                                app.optimize_result_summary = None;
+                                cx.notify();
+                            }))
+                            .child(t(lang, *key))
+                    },
+                )))
+                .child(
+                    div()
+                        .id("opt-pick-pdf")
+                        .px_3()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(p.border)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.prompt_pick_optimize_pdf(cx);
+                        }))
+                        .child("Choose PDF"),
+                );
+
+        let src_label = self
+            .optimize_source
+            .as_ref()
+            .map(|s| file_label(s))
+            .unwrap_or_else(|| "No PDF selected".to_string());
+
+        let body = match mode {
+            OptimizeMode::Compress | OptimizeMode::Repair => {
+                let is_compress = mode == OptimizeMode::Compress;
+                let default_name = if is_compress {
+                    "Report-compressed.pdf"
+                } else {
+                    "Report-repaired.pdf"
+                };
+                div()
+                    .flex_1()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child(format!(
+                        "{}: {}",
+                        if is_compress {
+                            t(lang, TextKey::CompressPdf)
+                        } else {
+                            t(lang, TextKey::RepairPdf)
+                        },
+                        src_label
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("run-opt-compact")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(p.accent)
+                                    .text_color(p.accent_text)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if is_compress {
+                                            app.execute_compress();
+                                        } else {
+                                            app.execute_repair();
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if is_compress {
+                                        "Preserve image quality · Compress"
+                                    } else {
+                                        "Attempt repair"
+                                    }),
+                            )
+                            .children(self.prepared_single.is_some().then(|| {
+                                div()
+                                    .id("save-opt-compact")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(p.success)
+                                    .text_color(p.accent_text)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        let dir = app
+                                            .optimize_source
+                                            .as_ref()
+                                            .and_then(|s| s.parent())
+                                            .map(Path::to_path_buf)
+                                            .unwrap_or_else(|| PathBuf::from("."));
+                                        let rx = cx.prompt_for_new_path(&dir, Some(default_name));
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(dest))) = rx.await {
+                                                let _ = this.update(cx, |app, cx| {
+                                                    if let Some(o) = app.prepared_single.as_ref() {
+                                                        match o.save_as(&dest) {
+                                                            Ok(()) => {
+                                                                app.optimize_result_summary =
+                                                                    Some(format!(
+                                                                        "Saved to {}",
+                                                                        dest.display()
+                                                                    ));
+                                                            }
+                                                            Err(e) => {
+                                                                app.optimize_result_summary = Some(
+                                                                    format!("Save failed: {e}"),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child(t(lang, TextKey::SaveAs))
+                            })),
+                    )
+                    .children(self.optimize_result_summary.clone().map(|msg| {
+                        div()
+                            .p_4()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .child(msg)
+                    }))
+                    .into_any_element()
+            }
+            OptimizeMode::Ocr => {
+                let installed = self.pack_manager().installed_packs();
+                let recognized_text = self
+                    .ocr_session
+                    .as_ref()
+                    .and_then(|s| s.page_states.get(&self.ocr_selected_page))
+                    .map(|st| match st {
+                        PageOcrState::Recognized { text, languages } => {
+                            format!("[Recognized ({})]\n{text}", languages.join("+"))
+                        }
+                        PageOcrState::ExistingText(text) => format!("[Existing text]\n{text}"),
+                        PageOcrState::NotProcessed => "Run OCR to see recognized text.".to_string(),
+                        PageOcrState::OutsideSelectedRange => "Outside selected range.".to_string(),
+                        PageOcrState::NoTextFound => "No text found on this page.".to_string(),
+                        PageOcrState::RecognitionFailed(e) => format!("Recognition failed: {e}"),
+                    })
+                    .unwrap_or_else(|| "Run OCR to see recognized text.".to_string());
+
+                div()
+                    .flex_1()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child("Languages:")
+                            .children(["eng", "sin", "tam"].iter().enumerate().map(|(i, code)| {
+                                let code_str = (*code).to_string();
+                                let sel = self.ocr_languages.contains(*code);
+                                let inst = installed.contains(*code);
+                                div()
+                                    .id(SharedString::from(format!("ocr-lang-{i}")))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(if sel { p.accent } else { p.border })
+                                    .bg(if sel { p.accent } else { p.surface })
+                                    .text_color(if sel { p.accent_text } else { p.text })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if !app.ocr_languages.remove(&code_str) {
+                                            app.ocr_languages.insert(code_str.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(format!(
+                                        "{code} ({})",
+                                        if inst { "installed" } else { "missing" }
+                                    ))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_row()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .p_4()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.surface)
+                                    .child(format!(
+                                        "Source page · {} (page {})",
+                                        src_label, self.ocr_selected_page
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .p_4()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.surface)
+                                    .child(recognized_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(self.optimize_result_summary.clone().unwrap_or_default())
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("run-ocr-btn")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(p.accent)
+                                            .text_color(p.accent_text)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.execute_ocr();
+                                                cx.notify();
+                                            }))
+                                            .child(t(lang, TextKey::RunOcr)),
+                                    )
+                                    .children(self.ocr_session.is_some().then(|| {
+                                        div()
+                                            .id("save-ocr-btn")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(p.success)
+                                            .text_color(p.accent_text)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.prompt_save_ocr_pdf(cx);
+                                            }))
+                                            .child(t(lang, TextKey::SaveSearchablePdf))
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.bg)
+            .text_color(p.text)
+            .child(header)
+            .child(body)
+    }
+}
