@@ -69,6 +69,8 @@ impl TssDesktopApp {
             .left(px(x))
             .top(px(y))
             .w(px(menu_w))
+            .max_h(px((vp_h - y - 8.).max(40.)))
+            .overflow_y_scroll()
             .py_1()
             .rounded_md()
             .border_1()
@@ -152,9 +154,7 @@ impl TssDesktopApp {
                             if !app.controller.library.checked_files.contains(&p_merge) {
                                 app.controller.toggle_check(&p_merge);
                             }
-                            if let Err(e) = app.controller.open_merge_from_checked() {
-                                app.status_message = Some(format!("Merge unavailable: {e}"));
-                            }
+                            app.open_selected_merge();
                             cx.notify();
                         }),
                     ))
@@ -164,7 +164,7 @@ impl TssDesktopApp {
                         p,
                         cx.listener(move |app, _, _, cx| {
                             app.context_menu = None;
-                            app.open_organize_single(OrganizeMode::Split, &p_split);
+                            app.open_organize_single(OrganizeMode::Split, &p_split, cx);
                             cx.notify();
                         }),
                     ))
@@ -174,8 +174,7 @@ impl TssDesktopApp {
                         p,
                         cx.listener(move |app, _, _, cx| {
                             app.context_menu = None;
-                            app.optimize_source = Some(p_compress.clone());
-                            app.optimize_result_summary = None;
+                            app.set_optimize_source(Some(p_compress.clone()));
                             app.controller.screen =
                                 AppScreen::OptimizeWorkspace(OptimizeMode::Compress);
                             cx.notify();
@@ -187,12 +186,9 @@ impl TssDesktopApp {
                         p,
                         cx.listener(move |app, _, _, cx| {
                             app.context_menu = None;
-                            app.optimize_source = Some(p_ocr.clone());
-                            app.optimize_result_summary = None;
-                            app.ocr_session = None;
-                            app.ocr_selected_page = 1;
+                            app.set_optimize_source(Some(p_ocr.clone()));
                             app.controller.screen = AppScreen::OptimizeWorkspace(OptimizeMode::Ocr);
-                            app.refresh_ocr_preview(cx);
+
                             cx.notify();
                         }),
                     ))
@@ -301,8 +297,9 @@ impl TssDesktopApp {
                         cx.listener(move |app, _, _, cx| {
                             app.context_menu = None;
                             let _ = app.catalog.remove_location(&r_remove);
-                            if app.active_source_filter.as_ref() == Some(&r_remove) {
-                                app.active_source_filter = None;
+                            app.tab.forget(&r_remove);
+                            for tab in &mut app.tabs {
+                                tab.forget(&r_remove);
                             }
                             app.reload_catalog_state();
                             app.status_message = Some(format!(
@@ -398,13 +395,9 @@ impl TssDesktopApp {
                             app.context_menu = None;
                             if let Some(r) = app.reader.as_ref() {
                                 let src = r.original_path.clone();
-                                app.optimize_source = Some(src);
-                                app.optimize_result_summary = None;
-                                app.ocr_session = None;
-                                app.ocr_selected_page = 1;
+                                app.set_optimize_source(Some(src));
                                 app.controller.screen =
                                     AppScreen::OptimizeWorkspace(OptimizeMode::Ocr);
-                                app.refresh_ocr_preview(cx);
                             }
                             cx.notify();
                         }),
@@ -415,6 +408,7 @@ impl TssDesktopApp {
         // Full-screen transparent backdrop to dismiss on any outside click.
         let backdrop = div()
             .id("context-menu-backdrop")
+            .occlude()
             .absolute()
             .inset_0()
             .on_mouse_down(

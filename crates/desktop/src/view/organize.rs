@@ -1,5 +1,6 @@
 use super::{TssDesktopApp, file_label};
 use crate::theme::Palette;
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
     StatefulInteractiveElement, Styled, div, px,
@@ -17,24 +18,101 @@ use tss_workflows::organize::{
 };
 
 impl TssDesktopApp {
-    pub(crate) fn open_organize_single(&mut self, mode: OrganizeMode, path: &Path) {
+    pub(crate) fn open_organize_single(
+        &mut self,
+        mode: OrganizeMode,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy {
+            return;
+        }
         self.organize_source = Some(path.to_path_buf());
         self.split_boundaries.clear();
         self.marked_pages.clear();
         self.prepared_split = None;
         self.prepared_single = None;
-        let pages = DefaultPdfEngine
-            .validate_pdf(path)
-            .map(|i| i.page_count)
-            .unwrap_or(0);
-        self.organize_page_count = pages;
-        self.reorder_plan = (1..=pages)
-            .map(|p| PageRef {
-                source_index: 0,
-                page_number: p,
-            })
-            .collect();
+        self.organize_page_count = 0;
+        self.reorder_plan.clear();
         self.controller.screen = AppScreen::OrganizeWorkspace(mode);
+        self.load_page_count(path, None, cx);
+    }
+
+    // Only the checked snapshot goes into the parser. Preview consent doesn't
+    // grant permission for subsequent split, extract, reorder or removal jobs.
+    pub(super) fn load_page_count(
+        &mut self,
+        path: &Path,
+        confirmation: Option<OneTimeConfirmation>,
+        cx: &mut Context<Self>,
+    ) {
+        use tss_checks::OpeningDecision;
+        let path = path.to_owned();
+        let job_id = self.begin_job();
+        self.status_message = Some(format!(
+            "{} · {}",
+            self.controller.label(TextKey::CheckChecking),
+            file_label(&path)
+        ));
+        cx.notify();
+        let db = self.data_dir.join("catalog.sqlite");
+        let checker = DocumentChecker::new(self.scanner(), self.temp_store.clone());
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = bg
+                .spawn(async move {
+                    let mut catalog = tss_catalog::Catalog::open(&db).ok();
+                    let decision = checker
+                        .check_for_action(
+                            catalog.as_mut(),
+                            &path,
+                            ActionKind::Preview,
+                            confirmation.as_ref(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    match decision {
+                        OpeningDecision::Permitted { input, .. } => {
+                            let pages = DefaultPdfEngine
+                                .validate_pdf(&input.snapshot_path)
+                                .map(|i| i.page_count)
+                                .map_err(|e| e.to_string())?;
+                            let plan = (1..=pages)
+                                .map(|page_number| PageRef {
+                                    source_index: 0,
+                                    page_number,
+                                })
+                                .collect();
+                            Ok(Ok((pages, plan)))
+                        }
+                        OpeningDecision::NeedsConfirmation { input, .. } => {
+                            Ok(Err((path, input.identity.sha256, ActionKind::Preview)))
+                        }
+                        OpeningDecision::BlockedThreat { threat_name, .. } => {
+                            Err(format!("Blocked · {threat_name}"))
+                        }
+                        OpeningDecision::RejectedUnsupported { reason, .. } => Err(reason),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
+                app.is_busy = false;
+                app.reload_catalog_state();
+                app.status_message = None;
+                match result {
+                    Ok(Ok((pages, plan))) => {
+                        app.organize_page_count = pages;
+                        app.reorder_plan = plan;
+                    }
+                    Ok(Err(pending)) => app.pending_confirmation = Some(pending),
+                    Err(error) => app.status_message = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn execute_split(&mut self, cx: &mut Context<Self>) {
@@ -47,7 +125,7 @@ impl TssDesktopApp {
         };
         let label = file_label(&src);
         let bounds: Vec<usize> = self.split_boundaries.iter().copied().collect();
-        self.is_busy = true;
+        let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
         self.status_message = Some(format!("⏳ Checking & splitting {label} in background..."));
         cx.notify();
@@ -81,6 +159,9 @@ impl TssDesktopApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
                 app.is_busy = false;
                 app.busy_filename = None;
                 match outcome {
@@ -132,7 +213,7 @@ impl TssDesktopApp {
         let label = file_label(&src);
         let pages: Vec<usize> = self.marked_pages.iter().copied().collect();
         let reorder_plan = self.reorder_plan.clone();
-        self.is_busy = true;
+        let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
         self.status_message = Some(format!("⏳ Checking & processing {label} in background..."));
         cx.notify();
@@ -189,6 +270,9 @@ impl TssDesktopApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
                 app.is_busy = false;
                 app.busy_filename = None;
                 match outcome {
@@ -229,7 +313,7 @@ impl TssDesktopApp {
             .and_then(|p| p.parent())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        let rx = cx.prompt_for_new_path(&dir, Some(default_name));
+        let rx = cx.prompt_for_new_path(&self.save_folder(&dir), Some(default_name));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(dest))) = rx.await {
                 let _ = this.update(cx, |app, cx| {
@@ -299,95 +383,146 @@ impl TssDesktopApp {
             (OrganizeMode::Reorder, TextKey::ReorderPages),
         ];
 
-        let header =
-            div()
-                .h(px(48.0))
-                .px_4()
-                .flex()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(p.border)
-                .bg(p.surface)
-                .child(
-                    div()
-                        .id("org-back")
-                        .px_3()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(p.border)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.controller.back_to_library();
-                            if let Some(s) = app.prepared_split.take() {
-                                s.discard();
-                            }
-                            if let Some(o) = app.prepared_single.take() {
-                                o.discard();
-                            }
-                            cx.notify();
-                        }))
-                        .child(format!("‹ {}", t(lang, TextKey::BackToLibrary))),
-                )
-                .child(div().flex().gap_2().children(tabs.iter().enumerate().map(
-                    |(i, (m, key))| {
+        let header = div()
+            .flex_none()
+            .min_h(px(54.))
+            .py_2()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .child(
+                div()
+                    .id("org-back")
+                    .px_3()
+                    .py_1()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.border)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        if app.is_busy {
+                            app.cancel_active_check();
+                        }
+                        app.controller.back_to_library();
+                        if let Some(s) = app.prepared_split.take() {
+                            s.discard();
+                        }
+                        if let Some(o) = app.prepared_single.take() {
+                            o.discard();
+                        }
+                        cx.notify();
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(super::art::icon(super::art::Icon::Left, 16., p.text_muted))
+                    .child(t(lang, TextKey::BackToLibrary)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .p_1()
+                    .bg(p.sidebar_bg)
+                    .rounded_lg()
+                    .gap_1()
+                    .children(tabs.iter().enumerate().map(|(i, (m, key))| {
                         let m = *m;
                         let sel = m == mode;
                         div()
                             .id(SharedString::from(format!("org-tab-{i}")))
                             .px_3()
                             .py_1()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
-                            .border_color(if sel { p.accent } else { p.border })
-                            .bg(if sel { p.accent } else { p.bg })
-                            .text_color(if sel { p.accent_text } else { p.text })
+                            .border_color(if sel { p.border } else { p.sidebar_bg })
+                            .bg(if sel { p.surface } else { p.sidebar_bg })
+                            .text_color(if sel { p.accent } else { p.text })
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.controller.screen = AppScreen::OrganizeWorkspace(m);
                                 cx.notify();
                             }))
                             .child(t(lang, *key))
-                    },
-                )))
-                .child(
-                    div()
-                        .id("org-pick-files")
-                        .px_3()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(p.border)
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if mode == OrganizeMode::Merge {
-                                app.prompt_add_files_for_merge(cx);
-                            } else {
-                                let rx = cx.prompt_for_paths(PathPromptOptions {
-                                    files: true,
-                                    directories: false,
-                                    multiple: false,
-                                    prompt: Some("Choose a PDF".into()),
-                                });
-                                cx.spawn(async move |this, cx| {
-                                    if let Ok(Ok(Some(paths))) = rx.await
-                                        && let Some(path) = paths.into_iter().next()
-                                    {
-                                        let _ = this.update(cx, |app, cx| {
-                                            app.open_organize_single(mode, &path);
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                                .detach();
-                            }
-                        }))
-                        .child(t(lang, TextKey::AddFiles)),
-                );
+                    })),
+            )
+            .child(
+                div()
+                    .id("org-pick-files")
+                    .px_3()
+                    .py_1()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.border)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if mode == OrganizeMode::Merge {
+                            app.prompt_add_files_for_merge(cx);
+                        } else {
+                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Choose a PDF".into()),
+                            });
+                            cx.spawn(async move |this, cx| {
+                                if let Ok(Ok(Some(paths))) = rx.await
+                                    && let Some(path) = paths.into_iter().next()
+                                {
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.open_organize_single(mode, &path, cx);
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
+                        }
+                    }))
+                    .child(t(lang, TextKey::AddFiles)),
+            );
 
         let body = match mode {
             OrganizeMode::Merge => self.render_merge_body(p, cx).into_any_element(),
+            _ if self.organize_page_count == 0 => {
+                let label = self
+                    .organize_source
+                    .as_deref()
+                    .map(file_label)
+                    .unwrap_or_else(|| t(lang, TextKey::AddFiles).into());
+                div()
+                    .id("organize-placeholder")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .p_5()
+                    .gap_3()
+                    .text_color(p.text_muted)
+                    .child(super::art::folder_art())
+                    .child(div().max_w_full().truncate().child(label))
+                    .when(!self.is_busy && self.organize_source.is_some(), |d| {
+                        d.children(
+                            self.status_message
+                                .clone()
+                                .map(|m| div().max_w_full().text_color(p.text).child(m)),
+                        )
+                    })
+                    .into_any_element()
+            }
             OrganizeMode::Split => self.render_split_body(p, cx).into_any_element(),
             OrganizeMode::Remove | OrganizeMode::Extract => {
                 self.render_mark_pages_body(mode, p, cx).into_any_element()
@@ -432,6 +567,33 @@ impl TssDesktopApp {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .children(sources.is_empty().then(|| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_3()
+                            .py_4()
+                            .child(super::art::folder_art())
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_lg()
+                                    .child(t(lang, TextKey::MergePdfs)),
+                            )
+                            .child(
+                                super::library::button(
+                                    "choose-merge",
+                                    super::art::Icon::Add,
+                                    t(lang, TextKey::AddFiles),
+                                    p,
+                                    true,
+                                )
+                                .on_click(
+                                    cx.listener(|app, _, _, cx| app.prompt_add_files_for_merge(cx)),
+                                ),
+                            )
+                    }))
                     .children(sources.iter().enumerate().map(|(i, path)| {
                         div()
                             .px_4()
@@ -441,22 +603,38 @@ impl TssDesktopApp {
                             .border_color(p.border)
                             .bg(p.surface)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .child(div().child(format!("{}. {}", i + 1, file_label(path))))
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(super::art::icon(super::art::Icon::File, 20., p.danger))
+                                    .child(div().truncate().child(format!(
+                                        "{}. {}",
+                                        i + 1,
+                                        file_label(path)
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
                                     .gap_2()
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("move-up-{i}")))
                                             .px_2()
                                             .py_1()
-                                            .rounded_sm()
+                                            .rounded(px(7.))
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 app.controller.reorder_merge_move_earlier(i);
                                                 cx.notify();
@@ -468,10 +646,12 @@ impl TssDesktopApp {
                                             .id(SharedString::from(format!("move-down-{i}")))
                                             .px_2()
                                             .py_1()
-                                            .rounded_sm()
+                                            .rounded(px(7.))
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 if let Some(s) =
                                                     app.controller.merge_session.as_mut()
@@ -505,6 +685,8 @@ impl TssDesktopApp {
                                 .bg(p.warning)
                                 .text_color(p.accent_text)
                                 .cursor_pointer()
+                                .hover(|s| s.opacity(0.8))
+                                .active(|s| s.opacity(0.62))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     app.execute_merge(
                                         Some(OneTimeConfirmation {
@@ -520,7 +702,11 @@ impl TssDesktopApp {
             )
             .child(
                 div()
-                    .h(px(56.0))
+                    .flex_none()
+                    .min_h(px(54.))
+                    .py_2()
+                    .flex_wrap()
+                    .gap_2()
                     .px_4()
                     .flex()
                     .items_center()
@@ -532,6 +718,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 div()
@@ -541,10 +728,15 @@ impl TssDesktopApp {
                                     .rounded_md()
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.execute_merge(None, cx);
-                                    }))
+                                    .when(sources.len() < 2 || self.is_busy, |d| d.opacity(0.45))
+                                    .when(sources.len() >= 2 && !self.is_busy, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.execute_merge(None, cx);
+                                            }))
+                                    })
                                     .child(format!(
                                         "{} ({})",
                                         t(lang, TextKey::MergePdfs),
@@ -560,6 +752,8 @@ impl TssDesktopApp {
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         app.prompt_save_merge(cx);
                                     }))
@@ -598,12 +792,13 @@ impl TssDesktopApp {
             .flex_col()
             .gap_4()
             .child(div().text_sm().text_color(p.text_muted).child(format!(
-                        "Source: {} ({} pages)",
+                        "{} · {} {}",
                         self.organize_source
                             .as_ref()
                             .map(|s| file_label(s))
                             .unwrap_or_else(|| "None".to_string()),
-                        self.organize_page_count
+                        self.organize_page_count,
+                        if self.organize_page_count == 1 { "page" } else { "pages" }
                     )))
             .child(
                 div()
@@ -616,12 +811,14 @@ impl TssDesktopApp {
                             .id(SharedString::from(format!("split-after-{page}")))
                             .px_3()
                             .py_2()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(if active { p.accent } else { p.border })
                             .bg(if active { p.accent } else { p.surface })
                             .text_color(if active { p.accent_text } else { p.text })
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if !app.split_boundaries.remove(&page) {
                                     app.split_boundaries.insert(page);
@@ -643,6 +840,7 @@ impl TssDesktopApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()
@@ -652,10 +850,15 @@ impl TssDesktopApp {
                             .rounded_md()
                             .bg(p.accent)
                             .text_color(p.accent_text)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.execute_split(cx);
-                            }))
+                            .when(bounds.is_empty() || self.is_busy, |d| d.opacity(0.45))
+                            .when(!bounds.is_empty() && !self.is_busy, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        app.execute_split(cx);
+                                    }))
+                            })
                             .child(t(lang, TextKey::SplitPdf)),
                     )
                     .children(self.prepared_split.is_some().then(|| {
@@ -667,6 +870,8 @@ impl TssDesktopApp {
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.prompt_save_split_remaining(cx);
                             }))
@@ -694,11 +899,12 @@ impl TssDesktopApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .child(range_str)
@@ -707,10 +913,12 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("save-split-part-{idx}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         let dir = app
                                             .organize_source
@@ -719,7 +927,10 @@ impl TssDesktopApp {
                                             .map(Path::to_path_buf)
                                             .unwrap_or_else(|| PathBuf::from("."));
                                         let name = format!("split-part-{part_num:02}.pdf");
-                                        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+                                        let rx = cx.prompt_for_new_path(
+                                            &app.save_folder(&dir),
+                                            Some(&name),
+                                        );
                                         cx.spawn(async move |this, cx| {
                                             if let Ok(Ok(Some(dest))) = rx.await {
                                                 let _ = this.update(cx, |app, cx| {
@@ -780,6 +991,9 @@ impl TssDesktopApp {
         };
 
         div()
+            .id("mark-pages-scroll")
+            .min_h_0()
+            .overflow_y_scroll()
             .flex_1()
             .p_4()
             .flex()
@@ -796,12 +1010,14 @@ impl TssDesktopApp {
                             .id(SharedString::from(format!("mark-p-{page}")))
                             .px_3()
                             .py_2()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(if marked { p.accent } else { p.border })
                             .bg(if marked { p.accent } else { p.surface })
                             .text_color(if marked { p.accent_text } else { p.text })
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if !app.marked_pages.remove(&page) {
                                     app.marked_pages.insert(page);
@@ -814,6 +1030,7 @@ impl TssDesktopApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()
@@ -824,6 +1041,8 @@ impl TssDesktopApp {
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.execute_remove_or_extract(mode, cx);
                             }))
@@ -838,6 +1057,8 @@ impl TssDesktopApp {
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.prompt_save_single_output(default_name, cx);
                             }))
@@ -865,11 +1086,12 @@ impl TssDesktopApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .child(range_str)
@@ -878,10 +1100,12 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("save-split-part-{idx}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         let dir = app
                                             .organize_source
@@ -890,7 +1114,10 @@ impl TssDesktopApp {
                                             .map(Path::to_path_buf)
                                             .unwrap_or_else(|| PathBuf::from("."));
                                         let name = format!("split-part-{part_num:02}.pdf");
-                                        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+                                        let rx = cx.prompt_for_new_path(
+                                            &app.save_folder(&dir),
+                                            Some(&name),
+                                        );
                                         cx.spawn(async move |this, cx| {
                                             if let Ok(Ok(Some(dest))) = rx.await {
                                                 let _ = this.update(cx, |app, cx| {
@@ -929,6 +1156,9 @@ impl TssDesktopApp {
     fn render_reorder_body(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.controller.settings.language;
         div()
+            .id("reorder-scroll")
+            .min_h_0()
+            .overflow_y_scroll()
             .flex_1()
             .p_4()
             .flex()
@@ -939,11 +1169,12 @@ impl TssDesktopApp {
                     div()
                         .px_3()
                         .py_2()
-                        .rounded_sm()
+                        .rounded(px(7.))
                         .border_1()
                         .border_color(p.border)
                         .bg(p.surface)
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .child(format!("#{} (orig p.{})", idx + 1, pr.page_number))
@@ -954,6 +1185,8 @@ impl TssDesktopApp {
                                 .border_1()
                                 .border_color(p.border)
                                 .cursor_pointer()
+                                .hover(|s| s.opacity(0.8))
+                                .active(|s| s.opacity(0.62))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     if idx > 0 && idx < app.reorder_plan.len() {
                                         app.reorder_plan.swap(idx, idx - 1);
@@ -969,6 +1202,8 @@ impl TssDesktopApp {
                                 .border_1()
                                 .border_color(p.border)
                                 .cursor_pointer()
+                                .hover(|s| s.opacity(0.8))
+                                .active(|s| s.opacity(0.62))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     if idx + 1 < app.reorder_plan.len() {
                                         app.reorder_plan.swap(idx, idx + 1);
@@ -982,6 +1217,7 @@ impl TssDesktopApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()
@@ -992,6 +1228,8 @@ impl TssDesktopApp {
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.execute_remove_or_extract(OrganizeMode::Reorder, cx);
                             }))
@@ -1006,6 +1244,8 @@ impl TssDesktopApp {
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.prompt_save_single_output("Report-reordered.pdf", cx);
                             }))
@@ -1033,11 +1273,12 @@ impl TssDesktopApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .child(range_str)
@@ -1046,10 +1287,12 @@ impl TssDesktopApp {
                                     .id(SharedString::from(format!("save-split-part-{idx}")))
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         let dir = app
                                             .organize_source
@@ -1058,7 +1301,10 @@ impl TssDesktopApp {
                                             .map(Path::to_path_buf)
                                             .unwrap_or_else(|| PathBuf::from("."));
                                         let name = format!("split-part-{part_num:02}.pdf");
-                                        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+                                        let rx = cx.prompt_for_new_path(
+                                            &app.save_folder(&dir),
+                                            Some(&name),
+                                        );
                                         cx.spawn(async move |this, cx| {
                                             if let Ok(Ok(Some(dest))) = rx.await {
                                                 let _ = this.update(cx, |app, cx| {

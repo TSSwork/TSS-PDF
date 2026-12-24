@@ -1,3 +1,7 @@
+mod art;
+mod library;
+use library::{LibraryTab, VisibleFiles};
+
 mod context_menu;
 mod convert;
 mod optimize;
@@ -67,17 +71,21 @@ pub struct TssDesktopApp {
     pub(crate) settings_store: SettingsStore,
     pub(crate) temp_store: TempJobStore,
     pub(crate) sources: Vec<SourceRecord>,
-    pub(crate) active_source_filter: Option<PathBuf>,
-    pub(crate) active_format_filter: Option<DocumentFormat>,
-    pub(crate) active_tag_filter: Option<String>,
-    pub(crate) search_query: String,
+    tab: LibraryTab,
+    tabs: Vec<LibraryTab>,
+    current_tab: usize,
+    sidebar_collapsed: bool,
+    sidebar_drawer: bool,
+    columns: usize,
+    visible: VisibleFiles,
+    renderer: String,
+    font_choices: Vec<String>,
+    font_menu_open: bool,
+    viewport_width: f32,
     pub(crate) search_focused: bool,
     pub(crate) reader_find_query: String,
     pub(crate) reader_find_index: usize,
     pub(crate) settings_search_query: String,
-    pub(crate) sort_column: SortColumn,
-    pub(crate) sort_ascending: bool,
-    pub(crate) view_mode: LibraryViewMode,
     pub(crate) is_busy: bool,
     pub(crate) busy_filename: Option<String>,
     pub(crate) active_check_id: u64,
@@ -157,17 +165,21 @@ impl TssDesktopApp {
             settings_store,
             temp_store,
             sources,
-            active_source_filter: None,
-            active_format_filter: None,
-            active_tag_filter: None,
-            search_query: String::new(),
+            tab: LibraryTab::new(view_mode),
+            tabs: vec![LibraryTab::new(view_mode)],
+            current_tab: 0,
+            sidebar_collapsed: false,
+            sidebar_drawer: false,
+            columns: 1,
+            visible: VisibleFiles::default(),
+            renderer: String::new(),
+            font_choices: vec![],
+            font_menu_open: false,
+            viewport_width: 1366.,
             search_focused: false,
             reader_find_query: String::new(),
             reader_find_index: 0,
             settings_search_query: String::new(),
-            sort_column: SortColumn::Name,
-            sort_ascending: true,
-            view_mode,
             is_busy: false,
             busy_filename: None,
             active_check_id: 0,
@@ -288,12 +300,19 @@ impl TssDesktopApp {
         OcrLanguagePackManager::new(user_dir).expect("failed to init tessdata dir")
     }
 
+    fn save_folder(&self, fallback: &Path) -> PathBuf {
+        self.controller
+            .settings
+            .resolve_suggested_save_folder(&[], fallback)
+    }
+
     pub(crate) fn save_settings(&self) {
         let _ = self.settings_store.save(&self.controller.settings);
     }
 
     pub(crate) fn reload_catalog_state(&mut self) {
         self.sources = self.catalog.list_sources().unwrap_or_default();
+        self.visible = VisibleFiles::default();
         self.controller.documents = self.catalog.list_documents().unwrap_or_default();
     }
 
@@ -409,48 +428,6 @@ impl TssDesktopApp {
         }
     }
 
-    fn filtered_documents(&self) -> Vec<DocumentRecord> {
-        let mut docs: Vec<DocumentRecord> = self
-            .controller
-            .documents
-            .iter()
-            .filter(|doc| {
-                if let Some(src) = &self.active_source_filter
-                    && !doc.path.starts_with(src)
-                {
-                    return false;
-                }
-                if let Some(fmt) = self.active_format_filter
-                    && doc.format != fmt
-                {
-                    return false;
-                }
-                if let Some(tag) = &self.active_tag_filter
-                    && !doc.tags.iter().any(|t| t == tag)
-                {
-                    return false;
-                }
-                let q = self.search_query.trim().to_lowercase();
-                q.is_empty() || doc.name.to_lowercase().contains(&q)
-            })
-            .cloned()
-            .collect();
-
-        docs.sort_by(|a, b| {
-            let ord = match self.sort_column {
-                SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SortColumn::Size => a.size_bytes.cmp(&b.size_bytes),
-                SortColumn::Modified => a.modified_epoch_secs.cmp(&b.modified_epoch_secs),
-            };
-            if self.sort_ascending {
-                ord
-            } else {
-                ord.reverse()
-            }
-        });
-        docs
-    }
-
     pub(crate) fn refresh_reader_preview(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.reader.as_ref() else {
             self.reader_preview_png = None;
@@ -470,7 +447,10 @@ impl TssDesktopApp {
         let Some(dir_path) = self.reader_preview_dir.as_ref().map(|d| d.path.clone()) else {
             return;
         };
+        self.reader_preview_png = None;
         let pdf_path = r.readable_path.clone();
+        let source = pdf_path.clone();
+        let zoom = r.zoom_percent;
         let page = r.current_page;
         let dpi = ((r.zoom_percent as u32) * 144 / 100).clamp(72, 240);
         let bg = cx.background_executor().clone();
@@ -484,11 +464,11 @@ impl TssDesktopApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if app
-                    .reader
-                    .as_ref()
-                    .is_some_and(|cur| cur.current_page == page)
-                {
+                if app.reader.as_ref().is_some_and(|cur| {
+                    cur.current_page == page
+                        && cur.readable_path == source
+                        && cur.zoom_percent == zoom
+                }) {
                     app.reader_preview_png = png;
                     cx.notify();
                 }
@@ -498,11 +478,7 @@ impl TssDesktopApp {
     }
 
     pub(crate) fn refresh_ocr_preview(&mut self, cx: &mut Context<Self>) {
-        let pdf_path = self
-            .ocr_session
-            .as_ref()
-            .map(|s| s.snapshot_path.clone())
-            .or_else(|| self.optimize_source.clone());
+        let pdf_path = self.ocr_session.as_ref().map(|s| s.snapshot_path.clone());
         let Some(pdf_path) = pdf_path else {
             self.ocr_preview_png = None;
             return;
@@ -513,6 +489,8 @@ impl TssDesktopApp {
         let Some(dir_path) = self.ocr_preview_dir.as_ref().map(|d| d.path.clone()) else {
             return;
         };
+        self.ocr_preview_png = None;
+        let source = pdf_path.clone();
         let page = self.ocr_selected_page;
         let bg = cx.background_executor().clone();
 
@@ -525,7 +503,12 @@ impl TssDesktopApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if app.ocr_selected_page == page {
+                if app.ocr_selected_page == page
+                    && app
+                        .ocr_session
+                        .as_ref()
+                        .is_some_and(|s| s.snapshot_path == source)
+                {
                     app.ocr_preview_png = png;
                     cx.notify();
                 }
@@ -548,12 +531,37 @@ impl TssDesktopApp {
             return;
         }
 
+        if matches!(
+            self.pending_confirmation,
+            Some((_, _, ActionKind::OpenReader | ActionKind::Preview))
+        ) {
+            if key == "escape" {
+                self.dismiss_dialog();
+                cx.notify();
+            }
+            return;
+        }
         match self.controller.screen {
             AppScreen::Library => {
+                if event.keystroke.modifiers.control || event.keystroke.modifiers.platform {
+                    match key {
+                        "t" => self.new_tab(),
+                        "w" => self.close_tab(self.current_tab),
+                        "f" => self.search_focused = true,
+                        _ => return,
+                    }
+                    cx.notify();
+                    return;
+                }
+                if key == "escape" && self.sidebar_drawer {
+                    self.sidebar_drawer = false;
+                    cx.notify();
+                    return;
+                }
                 if self.search_focused {
                     match key {
                         "backspace" => {
-                            self.search_query.pop();
+                            self.tab.query().pop();
                         }
                         "escape" | "enter" => {
                             self.search_focused = false;
@@ -563,42 +571,17 @@ impl TssDesktopApp {
                                 && !event.keystroke.modifiers.control
                                 && !event.keystroke.modifiers.platform
                             {
-                                self.search_query.push_str(s);
+                                self.tab.query().push_str(s);
                             }
                         }
                     }
                     cx.notify();
                     return;
                 }
-                let docs = self.filtered_documents();
                 match key {
-                    "down" => {
-                        if !docs.is_empty() {
-                            let next = self
-                                .controller
-                                .library
-                                .active_row
-                                .as_ref()
-                                .and_then(|cur| docs.iter().position(|d| &d.path == cur))
-                                .map(|i| (i + 1).min(docs.len() - 1))
-                                .unwrap_or(0);
-                            self.controller.library.active_row = Some(docs[next].path.clone());
-                            cx.notify();
-                        }
-                    }
-                    "up" => {
-                        if !docs.is_empty() {
-                            let prev = self
-                                .controller
-                                .library
-                                .active_row
-                                .as_ref()
-                                .and_then(|cur| docs.iter().position(|d| &d.path == cur))
-                                .map(|i| i.saturating_sub(1))
-                                .unwrap_or(0);
-                            self.controller.library.active_row = Some(docs[prev].path.clone());
-                            cx.notify();
-                        }
+                    "down" | "up" => {
+                        self.navigate_rows(key == "down");
+                        cx.notify();
                     }
                     "space" | "enter" => {
                         if let Some(path) = self.controller.library.active_row.clone() {
@@ -610,8 +593,8 @@ impl TssDesktopApp {
                         cx.notify();
                     }
                     "escape" => {
-                        if !self.search_query.is_empty() {
-                            self.search_query.clear();
+                        if !self.tab.query().is_empty() {
+                            self.tab.query().clear();
                         } else if self.controller.layout == LayoutMode::CompactDrawer {
                             self.controller.details_drawer_open = false;
                         }
@@ -665,6 +648,7 @@ impl TssDesktopApp {
                 }
                 "escape" => {
                     self.settings_search_query.clear();
+                    self.font_menu_open = false;
                     cx.notify();
                 }
                 _ => {
@@ -689,7 +673,7 @@ impl TssDesktopApp {
         if self.is_busy {
             return;
         }
-        self.is_busy = true;
+        let job_id = self.begin_job();
         self.status_message = Some(format!(
             "⏳ Checking {} file(s) with ClamAV in background...",
             targets.len()
@@ -734,6 +718,9 @@ impl TssDesktopApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
                 app.is_busy = false;
                 app.reload_catalog_state();
                 app.status_message = Some(summary);
@@ -755,17 +742,18 @@ impl TssDesktopApp {
                 && let Some(folder) = paths.into_iter().next()
             {
                 let params = this.update(cx, |app, cx| {
-                    app.is_busy = true;
+                    let job_id = app.begin_job();
                     app.busy_filename = Some(file_label(&folder));
                     app.status_message = Some(format!("⏳ Indexing {}...", folder.display()));
                     cx.notify();
                     (
+                        job_id,
                         app.data_dir.join("catalog.sqlite"),
                         app.controller.discovery_options.clone(),
                         cx.background_executor().clone(),
                     )
                 });
-                if let Ok((db_path, opts, bg)) = params {
+                if let Ok((job_id, db_path, opts, bg)) = params {
                     let folder_bg = folder.clone();
                     let res = bg
                         .spawn(async move {
@@ -776,6 +764,9 @@ impl TssDesktopApp {
                         })
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.active_check_id != job_id {
+                            return;
+                        }
                         app.is_busy = false;
                         app.busy_filename = None;
                         match res {
@@ -836,9 +827,7 @@ impl TssDesktopApp {
             return;
         };
 
-        self.active_check_id = self.active_check_id.wrapping_add(1);
-        let check_id = self.active_check_id;
-        self.is_busy = true;
+        let check_id = self.begin_job();
         self.busy_filename = Some(format!("{} PDFs", sources.len()));
         self.status_message = Some(format!(
             "⏳ Checking & merging {} PDFs in background...",
@@ -935,7 +924,10 @@ impl TssDesktopApp {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let rx = cx.prompt_for_new_path(&suggested_dir, Some("Merged-document.pdf"));
+        let rx = cx.prompt_for_new_path(
+            &self.save_folder(&suggested_dir),
+            Some("Merged-document.pdf"),
+        );
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(dest))) = rx.await {
                 let _ = this.update(cx, |app, cx| {
@@ -958,11 +950,23 @@ impl TssDesktopApp {
         .detach();
     }
 
+    // A dismissed background task must never replace a newer result or clear its spinner.
+    fn begin_job(&mut self) -> u64 {
+        self.active_check_id = self.active_check_id.wrapping_add(1);
+        self.is_busy = true;
+        self.active_check_id
+    }
+
     pub(crate) fn cancel_active_check(&mut self) {
         self.active_check_id = self.active_check_id.wrapping_add(1);
         self.is_busy = false;
         self.busy_filename = None;
-        self.status_message = Some("Document check cancelled.".to_string());
+        let message = Some("Cancelled".to_string());
+        match self.controller.screen {
+            AppScreen::OptimizeWorkspace(_) => self.optimize_result_summary = message,
+            AppScreen::ConvertWorkspace(_) => self.convert_result_summary = message,
+            _ => self.status_message = message,
+        }
     }
 
     pub(crate) fn open_in_reader(
@@ -974,10 +978,8 @@ impl TssDesktopApp {
         if self.is_busy {
             return;
         }
-        self.active_check_id = self.active_check_id.wrapping_add(1);
-        let check_id = self.active_check_id;
+        let check_id = self.begin_job();
         let fname = file_label(path);
-        self.is_busy = true;
         self.busy_filename = Some(fname.clone());
         self.status_message = Some(format!("⏳ Checking {fname} with ClamAV..."));
         cx.notify();
@@ -1078,15 +1080,15 @@ impl TssDesktopApp {
                 .w_full()
                 .px_4()
                 .py_2()
-                .bg(p.warning)
-                .text_color(p.accent_text)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(format!(
-                    "⚠ Digital signature detected in {names}. Continuing will create a separate unsigned copy (original remains untouched)."
-                ))
+                .bg(p.bg)
+                .text_color(p.text)
+                .border_b_1().border_color(p.warning)
+                .flex().flex_col()
+                .gap_2()
+                .child(div().flex().items_center().gap_2()
+                    .child(art::icon(art::Icon::Alert,18.,p.warning))
+                    .child(div().flex_1().min_w_0().truncate().child(names)))
+                .child(self.controller.label(TextKey::SignedInputWarning))
                 .child(
                     div()
                         .flex()
@@ -1096,9 +1098,9 @@ impl TssDesktopApp {
                                 .id("signed-confirm-btn")
                                 .px_3()
                                 .py_1()
-                                .rounded_sm()
-                                .bg(p.surface)
-                                .text_color(p.text)
+                                .rounded_md()
+                                .bg(p.accent)
+                                .text_color(p.accent_text)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     app.confirmed_signed_input = Some(confirm_payload.clone());
@@ -1109,16 +1111,16 @@ impl TssDesktopApp {
                                     );
                                     cx.notify();
                                 }))
-                                .child("Confirm unsigned copy"),
+                                .child(self.controller.label(TextKey::CreateSeparateCopy)),
                         )
                         .child(
                             div()
                                 .id("signed-cancel-btn")
                                 .px_3()
                                 .py_1()
-                                .rounded_sm()
+                                .rounded_md()
                                 .border_1()
-                                .border_color(p.accent_text)
+                                .border_color(p.border)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.pending_signed_confirmation = None;
@@ -1127,7 +1129,7 @@ impl TssDesktopApp {
                                         Some("Cancelled — signed original untouched.".to_string());
                                     cx.notify();
                                 }))
-                                .child("Cancel"),
+                                .child(self.controller.label(TextKey::Cancel)),
                         ),
                 )
                 .into_any_element(),
@@ -1142,40 +1144,41 @@ impl TssDesktopApp {
         if !self.is_busy {
             return None;
         }
-        let target = self
-            .busy_filename
-            .clone()
-            .unwrap_or_else(|| "document".to_string());
+        let label = match self.controller.screen {
+            AppScreen::OptimizeWorkspace(_) => self.optimize_result_summary.as_deref(),
+            AppScreen::ConvertWorkspace(_) => self.convert_result_summary.as_deref(),
+            _ => self.status_message.as_deref(),
+        }
+        .unwrap_or(self.controller.label(TextKey::CheckChecking))
+        .trim_start_matches("⏳ ")
+        .to_string();
         Some(
             div()
                 .w_full()
+                .flex_none()
                 .px_4()
                 .py_2()
-                .bg(p.accent)
-                .text_color(p.accent_text)
+                .bg(p.selection)
+                .text_color(p.text)
                 .flex()
                 .items_center()
-                .justify_between()
-                .child(format!(
-                    "⏳ Running offline Document Checks & processing {target}... (UI remains responsive)"
-                ))
+                .gap_3()
+                .child(art::spinner(p))
+                .child(div().flex_1().min_w_0().truncate().child(label))
                 .child(
                     div()
                         .id("workspace-cancel-busy")
                         .px_3()
                         .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(p.accent_text)
+                        .rounded_md()
+                        .bg(p.surface)
                         .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface_hover))
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.active_check_id = app.active_check_id.wrapping_add(1);
-                            app.is_busy = false;
-                            app.busy_filename = None;
-                            app.status_message = Some("Cancelled current operation.".to_string());
+                            app.cancel_active_check();
                             cx.notify();
                         }))
-                        .child("Cancel"),
+                        .child(self.controller.label(TextKey::Cancel)),
                 )
                 .into_any_element(),
         )
@@ -1193,18 +1196,21 @@ impl TssDesktopApp {
             .justify_center()
             .bg(p.bg)
             .text_color(p.text)
-            .gap_6()
+            .gap_5()
+            .child(art::folder_art())
             .child(
                 div()
                     .text_2xl()
                     .font_weight(gpui::FontWeight::BOLD)
-                    .child("TSS PDF v1.0"),
+                    .child("TSS PDF"),
             )
             .child(div().text_lg().text_color(p.text_muted).child(title))
             .child(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
+                    .justify_center()
                     .gap_4()
                     .children(Language::ALL.iter().copied().map(|lang| {
                         let selected = self.controller.settings.language == lang;
@@ -1243,1126 +1249,6 @@ impl TssDesktopApp {
                     .child(cont),
             )
     }
-
-    fn render_library(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = self.controller.settings.language;
-        let is_compact = self.controller.layout == LayoutMode::CompactDrawer;
-        let sidebar_w = if is_compact { px(180.0) } else { px(220.0) };
-        let docs = self.filtered_documents();
-        let (total_checked, hidden_checked) = self.controller.selection_summary();
-
-        let scope_label = self
-            .active_source_filter
-            .as_ref()
-            .map(|s| file_label(s))
-            .unwrap_or_else(|| t(lang, TextKey::AllFiles).to_string());
-
-        let toolbar = div()
-            .h(px(44.0))
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
-                "{} / {}",
-                t(lang, TextKey::AppTitle),
-                scope_label
-            )))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("lib-search-box")
-                            .w(px(230.0))
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(if self.search_focused {
-                                p.accent
-                            } else {
-                                p.border
-                            })
-                            .bg(p.bg)
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.search_focused = true;
-                                app.focus_handle.focus(window, cx);
-                                cx.notify();
-                            }))
-                            .child(if self.search_query.is_empty() {
-                                format!("🔍 Search in {scope_label} (/)")
-                            } else {
-                                format!("🔍 {}|", self.search_query)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-view-mode")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.bg)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.view_mode = match app.view_mode {
-                                    LibraryViewMode::List => LibraryViewMode::Grid,
-                                    LibraryViewMode::Grid => LibraryViewMode::List,
-                                };
-                                cx.notify();
-                            }))
-                            .child(match self.view_mode {
-                                LibraryViewMode::List => "List | Grid",
-                                LibraryViewMode::Grid => "Grid | List",
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-details")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(if self.controller.details_drawer_open {
-                                p.accent
-                            } else {
-                                p.bg
-                            })
-                            .text_color(if self.controller.details_drawer_open {
-                                p.accent_text
-                            } else {
-                                p.text
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.controller.details_drawer_open =
-                                    !app.controller.details_drawer_open;
-                                cx.notify();
-                            }))
-                            .child(t(lang, TextKey::Details)),
-                    ),
-            );
-
-        let sidebar = div()
-            .w(sidebar_w)
-            .h_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .border_r_1()
-            .border_color(p.border)
-            .bg(p.sidebar_bg)
-            .p_2()
-            .child(
-                div()
-                    .id("sidebar-nav-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("nav-all-files")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(
-                                if self.active_source_filter.is_none()
-                                    && self.active_format_filter.is_none()
-                                    && self.active_tag_filter.is_none()
-                                {
-                                    p.surface_hover
-                                } else {
-                                    p.sidebar_bg
-                                },
-                            )
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.active_source_filter = None;
-                                app.active_format_filter = None;
-                                app.active_tag_filter = None;
-                                cx.notify();
-                            }))
-                            .child(t(lang, TextKey::AllFiles)),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .px_2()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child(t(lang, TextKey::Locations)),
-                    )
-                    .children(self.sources.iter().enumerate().map(|(i, src)| {
-                        let root = src.root_path.clone();
-                        let root_ctx = src.root_path.clone();
-                        let root_rescan = src.root_path.clone();
-                        let root_remove = src.root_path.clone();
-                        let label = file_label(&src.root_path);
-                        let prefix = if src.is_pin { "📌 " } else { "📁 " };
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                                    app.open_context_menu(
-                                        event.position,
-                                        ContextMenuTarget::Location(root_ctx.clone()),
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("src-{i}")))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.active_source_filter = Some(root.clone());
-                                        cx.notify();
-                                    }))
-                                    .child(format!("{prefix}{label}")),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("rescan-{i}")))
-                                            .text_xs()
-                                            .text_color(p.text_muted)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.refresh_location_async(root_rescan.clone(), cx);
-                                                app.status_message = Some(format!(
-                                                    "Refreshing {}...",
-                                                    file_label(&root_rescan)
-                                                ));
-                                                cx.notify();
-                                            }))
-                                            .child("↻"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("rm-src-{i}")))
-                                            .text_xs()
-                                            .text_color(p.text_muted)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                let _ = app.catalog.remove_location(&root_remove);
-                                                if app.active_source_filter.as_ref()
-                                                    == Some(&root_remove)
-                                                {
-                                                    app.active_source_filter = None;
-                                                }
-                                                app.reload_catalog_state();
-                                                app.status_message = Some(format!(
-                                                    "Removed {} from library (originals untouched)",
-                                                    file_label(&root_remove)
-                                                ));
-                                                cx.notify();
-                                            }))
-                                            .child("×"),
-                                    ),
-                            )
-                    }))
-                    .child(
-                        div()
-                            .mt_2()
-                            .px_2()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child(t(lang, TextKey::Tags)),
-                    )
-                    .children(SIX_TAGS.iter().enumerate().map(|(i, (name, hex))| {
-                        let tag_name = (*name).to_string();
-                        div()
-                            .id(SharedString::from(format!("tag-{i}")))
-                            .px_2()
-                            .py_1()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.active_tag_filter = Some(tag_name.clone());
-                                cx.notify();
-                            }))
-                            .child(div().size(px(8.0)).rounded_full().bg(rgb(*hex)))
-                            .child(*name)
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .pt_2()
-                    .child({
-                        let only_pdf = self.controller.settings.discovered_formats.len() <= 1;
-                        div()
-                            .id("toggle-office-images-btn")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(if only_pdf { p.surface } else { p.surface_hover })
-                            .border_1()
-                            .border_color(if only_pdf { p.accent } else { p.border })
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if only_pdf {
-                                    app.enable_all_discovered_formats(cx);
-                                } else {
-                                    app.controller.settings.discovered_formats.clear();
-                                    app.controller
-                                        .settings
-                                        .discovered_formats
-                                        .insert(DocumentFormat::Pdf);
-                                    app.controller.discovery_options.enabled_formats =
-                                        app.controller.settings.discovered_formats.clone();
-                                    app.save_settings();
-                                    app.rescan_all_locations_async(cx);
-                                }
-                            }))
-                            .child(if only_pdf {
-                                "+ Show Office, JPG & HTML"
-                            } else {
-                                "✓ Office, JPG & HTML shown"
-                            })
-                    })
-                    .child(
-                        div()
-                            .id("add-location-btn")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(p.surface)
-                            .border_1()
-                            .border_color(p.border)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.prompt_add_location(cx);
-                            }))
-                            .child(format!("+ {}", t(lang, TextKey::AddLocation))),
-                    )
-                    .child(
-                        div()
-                            .id("open-settings-btn")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.controller.screen =
-                                    AppScreen::Settings(SettingsCategory::GeneralAppearance);
-                                cx.notify();
-                            }))
-                            .child(t(lang, TextKey::Settings)),
-                    ),
-            );
-
-        // File area header: Add files, Organize, Optimize, Convert, Receive from phone
-        let center_header = div()
-            .px_3()
-            .py_2()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(p.border)
-            .child(
-                div()
-                    .id("add-files-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.prompt_add_files_for_merge(cx);
-                    }))
-                    .child(t(lang, TextKey::AddFiles)),
-            )
-            .child(
-                div()
-                    .id("tools-organize-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(p.accent)
-                    .text_color(p.accent_text)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        if app.controller.library.checked_files.len() >= 2 {
-                            let _ = app.controller.open_merge_from_checked();
-                        } else if let Some(path) = app.active_or_first_checked_file() {
-                            app.open_organize_single(OrganizeMode::Split, &path);
-                        } else {
-                            app.controller.screen =
-                                AppScreen::OrganizeWorkspace(OrganizeMode::Merge);
-                        }
-                        cx.notify();
-                    }))
-                    .child(if total_checked >= 2 {
-                        format!("{} ({total_checked})", t(lang, TextKey::MergePdfs))
-                    } else {
-                        t(lang, TextKey::OrganizePdf).to_string()
-                    }),
-            )
-            .child(
-                div()
-                    .id("tools-optimize-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.optimize_source = app.active_or_first_checked_file();
-                        app.optimize_result_summary = None;
-                        app.controller.screen = AppScreen::OptimizeWorkspace(OptimizeMode::Ocr);
-                        cx.notify();
-                    }))
-                    .child(t(lang, TextKey::OcrPdf)),
-            )
-            .child(
-                div()
-                    .id("tools-convert-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        if let Some(path) = app.active_or_first_checked_file() {
-                            app.open_convert_for_path(&path);
-                        } else {
-                            app.convert_inputs.clear();
-                            app.convert_result_summary = None;
-                            app.convert_prepared_file = None;
-                            app.controller.screen =
-                                AppScreen::ConvertWorkspace(ConvertRoute::WordToPdf);
-                        }
-                        cx.notify();
-                    }))
-                    .child(t(lang, TextKey::ConvertToPdf)),
-            )
-            .children(self.controller.settings.show_receive_from_phone.then(|| {
-                div()
-                    .id("tools-phone-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.open_phone_receive_screen(cx);
-                        cx.notify();
-                    }))
-                    .child(t(lang, TextKey::ReceiveFromPhone))
-            }))
-            .child(
-                div()
-                    .id("batch-check-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        let targets = if !app.controller.library.checked_files.is_empty() {
-                            app.controller.library.checked_files.clone()
-                        } else {
-                            app.controller
-                                .library
-                                .active_row
-                                .clone()
-                                .into_iter()
-                                .collect()
-                        };
-                        app.batch_check_targets(targets, cx);
-                    }))
-                    .child("Check files"),
-            )
-            .child(
-                div()
-                    .id("sort-toggle-btn")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.bg)
-                    .text_xs()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.sort_column = match app.sort_column {
-                            SortColumn::Name => SortColumn::Size,
-                            SortColumn::Size => SortColumn::Modified,
-                            SortColumn::Modified => SortColumn::Name,
-                        };
-                        cx.notify();
-                    }))
-                    .child(format!(
-                        "Sort: {:?} {}",
-                        self.sort_column,
-                        if self.sort_ascending { "↑" } else { "↓" }
-                    )),
-            );
-
-        let file_area = if docs.is_empty() {
-            div()
-                .id("file-empty")
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_color(p.text_muted)
-                .child("No documents match the current view.")
-                .child(
-                    div()
-                        .id("empty-add-location")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .bg(p.accent)
-                        .text_color(p.accent_text)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.prompt_add_location(cx);
-                        }))
-                        .child(t(lang, TextKey::AddLocation)),
-                )
-        } else if self.view_mode == LibraryViewMode::Grid {
-            div()
-                .id("file-grid-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_3()
-                .flex()
-                .flex_wrap()
-                .gap_3()
-                .children(docs.iter().enumerate().map(|(i, doc)| {
-                    let path = doc.path.clone();
-                    let path_ctx = doc.path.clone();
-                    let is_active = self.controller.library.active_row.as_ref() == Some(&doc.path);
-                    let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
-                    div()
-                        .id(SharedString::from(format!("grid-card-{i}")))
-                        .w(px(170.0))
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if is_active { p.accent } else { p.border })
-                        .bg(if is_active {
-                            p.surface_hover
-                        } else {
-                            p.surface
-                        })
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |app, event: &gpui::ClickEvent, _, cx| {
-                            app.controller.library.active_row = Some(path.clone());
-                            if event.click_count() >= 2 {
-                                app.open_in_reader(&path, None, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                                app.controller.library.active_row = Some(path_ctx.clone());
-                                app.open_context_menu(
-                                    event.position,
-                                    ContextMenuTarget::Document(path_ctx.clone()),
-                                    cx,
-                                );
-                            }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(p.accent)
-                                .child(doc.format.display_name()),
-                        )
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(doc.name.clone()),
-                        )
-                        .child(div().text_xs().text_color(status_color).child(status_lbl))
-                }))
-        } else {
-            let row_py = match self.controller.settings.appearance.list_density {
-                ListDensity::Compact => px(4.0),
-                ListDensity::Standard => px(8.0),
-                ListDensity::Comfortable => px(12.0),
-            };
-            div()
-                .id("file-list-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .p_2()
-                .gap_1()
-                .children(docs.iter().enumerate().map(|(i, doc)| {
-                    let path = doc.path.clone();
-                    let path_ctx = doc.path.clone();
-                    let path_chk = doc.path.clone();
-                    let is_active = self.controller.library.active_row.as_ref() == Some(&doc.path);
-                    let is_checked = self.controller.library.checked_files.contains(&doc.path);
-                    let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
-
-                    div()
-                        .id(SharedString::from(format!("doc-row-{i}")))
-                        .px_3()
-                        .py(row_py)
-                        .rounded_sm()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .bg(if is_active {
-                            p.surface_hover
-                        } else {
-                            p.surface
-                        })
-                        .border_1()
-                        .border_color(if is_active { p.accent } else { p.border })
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |app, event: &gpui::ClickEvent, _, cx| {
-                            app.controller.library.active_row = Some(path.clone());
-                            if event.click_count() >= 2 {
-                                app.open_in_reader(&path, None, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                                app.controller.library.active_row = Some(path_ctx.clone());
-                                app.open_context_menu(
-                                    event.position,
-                                    ContextMenuTarget::Document(path_ctx.clone()),
-                                    cx,
-                                );
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("chk-{i}")))
-                                        .px_1()
-                                        .rounded_sm()
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .bg(if is_checked { p.accent } else { p.bg })
-                                        .text_color(if is_checked { p.accent_text } else { p.text })
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.controller.toggle_check(&path_chk);
-                                            cx.notify();
-                                        }))
-                                        .child(if is_checked { "☑" } else { "☐" }),
-                                )
-                                .child(
-                                    div()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .child(doc.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.text_muted)
-                                        .child(format!("{} KB", doc.size_bytes.div_ceil(1024))),
-                                ),
-                        )
-                        .child(div().text_xs().text_color(status_color).child(status_lbl))
-                }))
-        };
-
-        let has_filters = self.active_source_filter.is_some()
-            || self.active_format_filter.is_some()
-            || self.active_tag_filter.is_some()
-            || !self.search_query.is_empty();
-
-        let filter_bar = has_filters.then(|| {
-            let mut bar = div()
-                .px_3()
-                .py_1()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .border_b_1()
-                .border_color(p.border)
-                .bg(p.surface)
-                .text_xs();
-            if let Some(src) = &self.active_source_filter {
-                bar = bar.child(
-                    div()
-                        .id("chip-clear-src")
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(p.surface_hover)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.active_source_filter = None;
-                            cx.notify();
-                        }))
-                        .child(format!("Location: {} ×", file_label(src))),
-                );
-            }
-            if let Some(tag) = &self.active_tag_filter {
-                bar = bar.child(
-                    div()
-                        .id("chip-clear-tag")
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(p.surface_hover)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.active_tag_filter = None;
-                            cx.notify();
-                        }))
-                        .child(format!("Tag: {tag} ×")),
-                );
-            }
-            if !self.search_query.is_empty() {
-                bar = bar.child(
-                    div()
-                        .id("chip-clear-search")
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(p.surface_hover)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.search_query.clear();
-                            cx.notify();
-                        }))
-                        .child(format!("Search: '{}' ×", self.search_query)),
-                );
-            }
-            bar.child(
-                div()
-                    .id("chip-clear-all")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(p.border)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.active_source_filter = None;
-                        app.active_format_filter = None;
-                        app.active_tag_filter = None;
-                        app.search_query.clear();
-                        cx.notify();
-                    }))
-                    .child("Clear filters"),
-            )
-        });
-
-        let checking_banner = self.is_busy.then(|| {
-            let label = match &self.busy_filename {
-                Some(name) => format!(
-                    "⏳ {} · {} (ClamAV offline scan)...",
-                    t(lang, TextKey::CheckChecking),
-                    name
-                ),
-                None => self
-                    .status_message
-                    .clone()
-                    .unwrap_or_else(|| format!("⏳ {}...", t(lang, TextKey::CheckChecking))),
-            };
-            div()
-                .px_4()
-                .py_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .bg(p.accent)
-                .text_color(p.accent_text)
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(label))
-                .child(
-                    div()
-                        .id("cancel-checking-banner")
-                        .px_3()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(p.accent_text)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.cancel_active_check();
-                            cx.notify();
-                        }))
-                        .child(t(lang, TextKey::Cancel)),
-                )
-        });
-
-        let center_pane = div()
-            .flex_1()
-            .min_h_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(p.bg)
-            .child(center_header)
-            .children(checking_banner)
-            .children(filter_bar)
-            .child(file_area);
-
-        let details_pane = if self.controller.details_drawer_open {
-            let active_doc = self
-                .controller
-                .library
-                .active_row
-                .as_ref()
-                .and_then(|active| self.controller.documents.iter().find(|d| &d.path == active));
-
-            let mut panel = div()
-                .id("details-pane-scroll")
-                .w(px(300.0))
-                .h_full()
-                .min_h_0()
-                .overflow_y_scroll()
-                .border_l_1()
-                .border_color(p.border)
-                .bg(p.surface)
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(t(lang, TextKey::Details)),
-                );
-
-            if total_checked >= 2 {
-                panel = panel
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("{total_checked} files checked")),
-                    )
-                    .child(
-                        div()
-                            .id("details-merge-checked")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(p.accent)
-                            .text_color(p.accent_text)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                if let Err(e) = app.controller.open_merge_from_checked() {
-                                    app.status_message = Some(e);
-                                }
-                                cx.notify();
-                            }))
-                            .child(format!("{} ({total_checked})", t(lang, TextKey::MergePdfs))),
-                    );
-            } else if let Some(doc) = active_doc {
-                let open_path = doc.path.clone();
-                let split_path = doc.path.clone();
-                let compress_path = doc.path.clone();
-                let ocr_path = doc.path.clone();
-                let (status_lbl, status_color) = check_badge(&doc.check_status, lang, p);
-                panel = panel
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(doc.name.clone()),
-                    )
-                    .child(div().text_xs().text_color(p.text_muted).child(format!(
-                        "{} · {} KB",
-                        doc.format.display_name(),
-                        doc.size_bytes.div_ceil(1024)
-                    )))
-                    .child(div().text_xs().text_color(status_color).child(status_lbl))
-                    .child(
-                        div()
-                            .id("details-open-reader")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(if self.is_busy { p.warning } else { p.accent })
-                            .text_color(p.accent_text)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.open_in_reader(&open_path, None, cx);
-                            }))
-                            .child(if self.is_busy {
-                                format!("⏳ {}...", t(lang, TextKey::CheckChecking))
-                            } else {
-                                format!(
-                                    "{} / {}",
-                                    t(lang, TextKey::Preview),
-                                    t(lang, TextKey::Open)
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child(t(lang, TextKey::Tags)),
-                    )
-                    .child(div().flex().flex_wrap().gap_1().children(
-                        SIX_TAGS.iter().enumerate().map(|(i, (tag_name, hex))| {
-                            let has_tag = doc.tags.iter().any(|t| t == tag_name);
-                            let doc_path = doc.path.clone();
-                            let tag_str = (*tag_name).to_string();
-                            div()
-                                .id(SharedString::from(format!("assign-tag-{i}")))
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(if has_tag { rgb(*hex) } else { p.border })
-                                .bg(if has_tag { p.surface_hover } else { p.bg })
-                                .text_xs()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if has_tag {
-                                        let _ = app.catalog.remove_tag(&doc_path, &tag_str);
-                                    } else {
-                                        let _ = app.catalog.assign_tag(&doc_path, &tag_str);
-                                    }
-                                    app.reload_catalog_state();
-                                    cx.notify();
-                                }))
-                                .child(*tag_name)
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .mt_2()
-                            .border_t_1()
-                            .border_color(p.border)
-                            .pt_2()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child("Available tools"),
-                    )
-                    .child(
-                        div()
-                            .id("details-convert")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(if doc.format == DocumentFormat::Pdf {
-                                p.border
-                            } else {
-                                p.accent
-                            })
-                            .bg(if doc.format == DocumentFormat::Pdf {
-                                p.bg
-                            } else {
-                                p.accent
-                            })
-                            .text_color(if doc.format == DocumentFormat::Pdf {
-                                p.text
-                            } else {
-                                p.accent_text
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener({
-                                let conv_path = doc.path.clone();
-                                move |app, _, _, cx| {
-                                    app.open_convert_for_path(&conv_path);
-                                    cx.notify();
-                                }
-                            }))
-                            .child(if doc.format == DocumentFormat::Pdf {
-                                t(lang, TextKey::ConvertFromPdf)
-                            } else {
-                                t(lang, TextKey::ConvertToPdf)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("details-organize-split")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(p.border)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.open_organize_single(OrganizeMode::Split, &split_path);
-                                cx.notify();
-                            }))
-                            .child(t(lang, TextKey::OrganizePdf)),
-                    )
-                    .child(
-                        div()
-                            .id("details-compress")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(p.border)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.optimize_source = Some(compress_path.clone());
-                                app.optimize_result_summary = None;
-                                app.controller.screen =
-                                    AppScreen::OptimizeWorkspace(OptimizeMode::Compress);
-                                cx.notify();
-                            }))
-                            .child(t(lang, TextKey::CompressPdf)),
-                    )
-                    .child(
-                        div()
-                            .id("details-ocr")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(p.border)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.optimize_source = Some(ocr_path.clone());
-                                app.optimize_result_summary = None;
-                                app.controller.screen =
-                                    AppScreen::OptimizeWorkspace(OptimizeMode::Ocr);
-                                cx.notify();
-                            }))
-                            .child(t(lang, TextKey::OcrPdf)),
-                    );
-            } else {
-                panel = panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(p.text_muted)
-                        .child("Select a file to see details and eligible tools."),
-                );
-            }
-
-            if let Some((path, sha, ActionKind::OpenReader)) = self.pending_confirmation.clone() {
-                panel = panel.child(
-                    div()
-                        .id("confirm-open-anyway")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(p.warning)
-                        .text_color(p.accent_text)
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let conf = OneTimeConfirmation {
-                                file_sha256: sha.clone(),
-                                action: ActionKind::OpenReader,
-                            };
-                            app.open_in_reader(&path, Some(conf), cx);
-                        }))
-                        .child(t(lang, TextKey::OpenAnyway)),
-                );
-            }
-            Some(panel)
-        } else {
-            None
-        };
-
-        let sel_summary = if hidden_checked > 0 {
-            format!(
-                "{} files · {} selected ({} outside this view)",
-                docs.len(),
-                total_checked,
-                hidden_checked
-            )
-        } else {
-            format!("{} files · {} selected", docs.len(), total_checked)
-        };
-        let status_bar = div()
-            .h(px(28.0))
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_t_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .text_xs()
-            .text_color(p.text_muted)
-            .child(sel_summary)
-            .child(
-                self.status_message
-                    .clone()
-                    .unwrap_or_else(|| t(lang, TextKey::Activity).to_string()),
-            );
-
-        let mut body = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_row()
-            .child(sidebar)
-            .child(center_pane);
-        if let Some(dp) = details_pane {
-            body = body.child(dp);
-        }
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(p.bg)
-            .text_color(p.text)
-            .child(toolbar)
-            .child(body)
-            .child(status_bar)
-    }
 }
 
 pub(crate) fn file_label(path: &Path) -> String {
@@ -2388,17 +1274,48 @@ pub(crate) fn check_badge(
 impl Render for TssDesktopApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width_px: f32 = window.viewport_size().width.into();
+        self.viewport_width = width_px;
         let new_layout = LayoutMode::from_available_width(width_px.max(0.0) as u32);
         if new_layout != self.controller.layout {
             self.controller.resize_window(width_px.max(0.0) as u32);
         }
 
-        let palette = Palette::for_theme(self.controller.settings.appearance.theme);
+        let mut mode = self.controller.settings.appearance.theme;
+        if mode == tss_settings::ThemeMode::System
+            && matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            )
+        {
+            mode = tss_settings::ThemeMode::Dark;
+        }
+        if self.renderer.is_empty() {
+            self.renderer = window
+                .gpu_specs()
+                .map(|gpu| {
+                    format!(
+                        "{} · {}",
+                        gpu.device_name,
+                        if gpu.is_software_emulated {
+                            "Software"
+                        } else {
+                            "Hardware accelerated"
+                        }
+                    )
+                })
+                .unwrap_or_else(|| "Device information unavailable".into());
+            if std::env::var_os("TSS_PDF_LOG_RENDERER").is_some() {
+                eprintln!("TSS PDF renderer: {}", self.renderer);
+            }
+        }
+        let palette = Palette::for_theme(mode);
         let content = match self.controller.screen {
             AppScreen::FirstLaunchLanguagePicker => {
                 self.render_first_launch(palette, cx).into_any_element()
             }
-            AppScreen::Library => self.render_library(palette, cx).into_any_element(),
+            AppScreen::Library => self
+                .render_library(width_px, palette, cx)
+                .into_any_element(),
             AppScreen::Reader => self.render_reader(palette, cx).into_any_element(),
             AppScreen::OrganizeWorkspace(mode) => self
                 .render_organize_workspace(mode, palette, cx)
@@ -2413,14 +1330,18 @@ impl Render for TssDesktopApp {
             AppScreen::Settings(cat) => self.render_settings(cat, palette, cx).into_any_element(),
         };
 
-        let root = div()
+        let mut root = div()
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(content)
-            .children(self.render_context_menu(window, palette, cx));
+            .children(self.render_context_menu(window, palette, cx))
+            .children(self.document_dialog(palette, cx));
 
+        if let Some(name) = self.controller.settings.appearance.ui_font.clone() {
+            root = root.font_family(name);
+        }
         match self.controller.settings.appearance.text_size {
             tss_settings::TextSize::FollowSystem | tss_settings::TextSize::Standard => {
                 root.text_sm()

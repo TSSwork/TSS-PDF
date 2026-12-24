@@ -41,7 +41,7 @@ impl TssDesktopApp {
             return;
         };
         let label = file_label(&first);
-        self.is_busy = true;
+        let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
         self.convert_prepared_file = None;
         self.convert_result_summary =
@@ -249,6 +249,9 @@ impl TssDesktopApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
                 app.is_busy = false;
                 app.busy_filename = None;
                 app.convert_prepared_file = prepared_file;
@@ -278,7 +281,11 @@ impl TssDesktopApp {
         };
 
         let header = div()
-            .h(px(48.0))
+            .flex_none()
+            .min_h(px(54.))
+            .py_2()
+            .flex_wrap()
+            .gap_2()
             .px_4()
             .flex()
             .items_center()
@@ -291,15 +298,24 @@ impl TssDesktopApp {
                     .id("conv-back")
                     .px_3()
                     .py_1()
-                    .rounded_sm()
+                    .rounded(px(7.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
                     .on_click(cx.listener(|app, _, _, cx| {
+                        if app.is_busy {
+                            app.cancel_active_check();
+                        }
                         app.controller.screen = AppScreen::Library;
                         cx.notify();
                     }))
-                    .child(format!("‹ {}", t(lang, TextKey::BackToLibrary))),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(super::art::icon(super::art::Icon::Left, 16., p.text_muted))
+                    .child(t(lang, TextKey::BackToLibrary)),
             )
             .child(div().font_weight(gpui::FontWeight::BOLD).child(format!(
                 "{} / {}",
@@ -311,10 +327,12 @@ impl TssDesktopApp {
                     .id("conv-pick-files")
                     .px_3()
                     .py_1()
-                    .rounded_sm()
+                    .rounded(px(7.))
                     .border_1()
                     .border_color(p.border)
                     .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         let rx = cx.prompt_for_paths(PathPromptOptions {
                             files: true,
@@ -346,7 +364,12 @@ impl TssDesktopApp {
 
         let route_sidebar = div()
             .id("conv-sidebar-scroll")
-            .w(px(210.0))
+            .w(px(if self.viewport_width < 720. {
+                156.
+            } else {
+                208.
+            }))
+            .flex_none()
             .h_full()
             .min_h_0()
             .overflow_y_scroll()
@@ -364,10 +387,12 @@ impl TssDesktopApp {
                     .id(SharedString::from(format!("conv-route-{i}")))
                     .px_3()
                     .py_2()
-                    .rounded_sm()
-                    .bg(if sel { p.accent } else { p.sidebar_bg })
-                    .text_color(if sel { p.accent_text } else { p.text })
+                    .rounded(px(7.))
+                    .bg(if sel { p.selection } else { p.sidebar_bg })
+                    .text_color(if sel { p.accent } else { p.text })
                     .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.controller.screen = AppScreen::ConvertWorkspace(r);
                         app.convert_result_summary = None;
@@ -377,11 +402,25 @@ impl TssDesktopApp {
                     .child(*name)
             }));
 
-        let mut main_pane = div().flex_1().p_6().flex().flex_col().gap_4().child(
-            div()
-                .font_weight(gpui::FontWeight::BOLD)
-                .child(format!("Selected input: {inputs_label}")),
-        );
+        let mut main_pane = div()
+            .id("conversion-scroll")
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex_1()
+            .p_6()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(super::art::icon(super::art::Icon::Convert, 22., p.accent))
+                    .child(div().min_w_0().truncate().child(inputs_label)),
+            );
 
         if route == ConvertRoute::ExcelToPdf {
             main_pane = main_pane.child(
@@ -389,7 +428,7 @@ impl TssDesktopApp {
                     .id("toggle-excel-fit")
                     .px_3()
                     .py_2()
-                    .rounded_sm()
+                    .rounded(px(7.))
                     .border_1()
                     .border_color(p.border)
                     .bg(if self.excel_fit_to_width {
@@ -403,6 +442,8 @@ impl TssDesktopApp {
                         p.text
                     })
                     .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.excel_fit_to_width = !app.excel_fit_to_width;
                         cx.notify();
@@ -425,11 +466,13 @@ impl TssDesktopApp {
                     .id("toggle-pptx-mode")
                     .px_3()
                     .py_2()
-                    .rounded_sm()
+                    .rounded(px(7.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
                     .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.pptx_mode = match app.pptx_mode {
                             PptxExportMode::EditableSlides => PptxExportMode::OneImagePerSlide,
@@ -451,6 +494,7 @@ impl TssDesktopApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()
@@ -461,6 +505,8 @@ impl TssDesktopApp {
                             .bg(p.accent)
                             .text_color(p.accent_text)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.execute_conversion(route, cx);
                             }))
@@ -480,6 +526,8 @@ impl TssDesktopApp {
                             .bg(p.success)
                             .text_color(p.accent_text)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let dir = inputs
                                     .first()
@@ -489,7 +537,10 @@ impl TssDesktopApp {
                                 let default_name = suggested_output_filename(&inputs, route);
                                 let prep_clone = prepared.clone();
                                 let inputs_clone = inputs.clone();
-                                let rx = cx.prompt_for_new_path(&dir, Some(&default_name));
+                                let rx = cx.prompt_for_new_path(
+                                    &app.save_folder(&dir),
+                                    Some(&default_name),
+                                );
                                 let bg = cx.background_executor().clone();
                                 cx.spawn(async move |this, cx| {
                                     if let Ok(Ok(Some(dest))) = rx.await {

@@ -9,11 +9,29 @@ use tss_checks::DocumentChecker;
 use tss_engines::DefaultPdfEngine;
 use tss_engines::ocr::TesseractAdapter;
 use tss_i18n::{TextKey, t};
-use tss_ui::{AppScreen, LayoutMode, OptimizeMode};
+use tss_ui::{AppScreen, OptimizeMode};
 use tss_workflows::ocr::{OcrSession, PageOcrState};
 use tss_workflows::optimize::{CompressOutcome, RepairOutcome, run_compress_pdf, run_repair_pdf};
 
 impl TssDesktopApp {
+    pub(super) fn set_optimize_source(&mut self, path: Option<PathBuf>) {
+        if self.is_busy && matches!(self.controller.screen, AppScreen::OptimizeWorkspace(_)) {
+            self.cancel_active_check();
+        }
+        self.optimize_source = path;
+        self.optimize_result_summary = None;
+        self.ocr_session = None;
+        self.ocr_selected_page = 1;
+        self.ocr_compact_show_result = false;
+        self.ocr_preview_png = None;
+        if let Some(dir) = self.ocr_preview_dir.take() {
+            dir.cleanup();
+        }
+        if let Some(output) = self.prepared_single.take() {
+            output.discard();
+        }
+    }
+
     fn prompt_pick_optimize_pdf(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -26,11 +44,7 @@ impl TssDesktopApp {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |app, cx| {
-                    app.optimize_source = Some(path);
-                    app.optimize_result_summary = None;
-                    app.ocr_session = None;
-                    app.ocr_selected_page = 1;
-                    app.refresh_ocr_preview(cx);
+                    app.set_optimize_source(Some(path));
                     cx.notify();
                 });
             }
@@ -47,7 +61,7 @@ impl TssDesktopApp {
             return;
         };
         let label = file_label(&src);
-        self.is_busy = true;
+        let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
         self.optimize_result_summary = Some(format!(
             "⏳ Checking & compressing {label} in background..."
@@ -78,6 +92,9 @@ impl TssDesktopApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
                 app.is_busy = false;
                 app.busy_filename = None;
                 match outcome {
@@ -124,7 +141,7 @@ impl TssDesktopApp {
             return;
         };
         let label = file_label(&src);
-        self.is_busy = true;
+        let job_id = self.begin_job();
         self.busy_filename = Some(label.clone());
         self.optimize_result_summary =
             Some(format!("⏳ Checking & repairing {label} in background..."));
@@ -146,6 +163,9 @@ impl TssDesktopApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
                 app.is_busy = false;
                 app.busy_filename = None;
                 match outcome {
@@ -196,7 +216,7 @@ impl TssDesktopApp {
                 Some("Select at least one OCR language (eng, sin, or tam).".to_string());
             return;
         }
-        self.is_busy = true;
+        let job_id = self.begin_job();
         self.busy_filename = Some(file_label(&src));
         self.optimize_result_summary = Some(format!(
             "⏳ Checking & running OCR on {} in background...",
@@ -245,6 +265,9 @@ impl TssDesktopApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != job_id {
+                    return;
+                }
                 app.is_busy = false;
                 app.busy_filename = None;
                 app.reload_catalog_state();
@@ -283,7 +306,7 @@ impl TssDesktopApp {
             .and_then(|p| p.parent())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        let rx = cx.prompt_for_new_path(&dir, Some("Report-searchable.pdf"));
+        let rx = cx.prompt_for_new_path(&self.save_folder(&dir), Some("Report-searchable.pdf"));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(dest))) = rx.await {
                 let res = prepared.save_as(&dest);
@@ -323,70 +346,88 @@ impl TssDesktopApp {
             (OptimizeMode::Ocr, TextKey::OcrPdf),
         ];
 
-        let header =
-            div()
-                .h(px(48.0))
-                .px_4()
-                .flex()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(p.border)
-                .bg(p.surface)
-                .child(
-                    div()
-                        .id("opt-back")
-                        .px_3()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(p.border)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.controller.screen = AppScreen::Library;
-                            if let Some(o) = app.prepared_single.take() {
-                                o.discard();
-                            }
-                            cx.notify();
-                        }))
-                        .child(format!("‹ {}", t(lang, TextKey::BackToLibrary))),
-                )
-                .child(div().flex().gap_2().children(tabs.iter().enumerate().map(
-                    |(i, (m, key))| {
+        let header = div()
+            .flex_none()
+            .min_h(px(54.))
+            .py_2()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .child(
+                div()
+                    .id("opt-back")
+                    .px_3()
+                    .py_1()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.border)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.set_optimize_source(None);
+                        app.controller.screen = AppScreen::Library;
+                        cx.notify();
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(super::art::icon(super::art::Icon::Left, 16., p.text_muted))
+                    .child(t(lang, TextKey::BackToLibrary)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .p_1()
+                    .bg(p.sidebar_bg)
+                    .rounded_lg()
+                    .gap_1()
+                    .children(tabs.iter().enumerate().map(|(i, (m, key))| {
                         let m = *m;
                         let sel = m == mode;
                         div()
                             .id(SharedString::from(format!("opt-tab-{i}")))
                             .px_3()
                             .py_1()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
-                            .border_color(if sel { p.accent } else { p.border })
-                            .bg(if sel { p.accent } else { p.bg })
-                            .text_color(if sel { p.accent_text } else { p.text })
+                            .border_color(if sel { p.border } else { p.sidebar_bg })
+                            .bg(if sel { p.surface } else { p.sidebar_bg })
+                            .text_color(if sel { p.accent } else { p.text })
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.controller.screen = AppScreen::OptimizeWorkspace(m);
                                 app.optimize_result_summary = None;
                                 cx.notify();
                             }))
                             .child(t(lang, *key))
-                    },
-                )))
-                .child(
-                    div()
-                        .id("opt-pick-pdf")
-                        .px_3()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(p.border)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.prompt_pick_optimize_pdf(cx);
-                        }))
-                        .child("Choose PDF"),
-                );
+                    })),
+            )
+            .child(
+                div()
+                    .id("opt-pick-pdf")
+                    .px_3()
+                    .py_1()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.border)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .active(|s| s.opacity(0.62))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.prompt_pick_optimize_pdf(cx);
+                    }))
+                    .child("Choose PDF"),
+            );
 
         let src_label = self
             .optimize_source
@@ -403,7 +444,10 @@ impl TssDesktopApp {
                     "Report-repaired.pdf"
                 };
                 div()
+                    .id("opt-scroll")
                     .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .p_6()
                     .flex()
                     .flex_col()
@@ -420,6 +464,7 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 div()
@@ -430,6 +475,8 @@ impl TssDesktopApp {
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         if is_compress {
                                             app.execute_compress(cx);
@@ -452,6 +499,8 @@ impl TssDesktopApp {
                                     .bg(p.success)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         let dir = app
                                             .optimize_source
@@ -459,7 +508,10 @@ impl TssDesktopApp {
                                             .and_then(|s| s.parent())
                                             .map(Path::to_path_buf)
                                             .unwrap_or_else(|| PathBuf::from("."));
-                                        let rx = cx.prompt_for_new_path(&dir, Some(default_name));
+                                        let rx = cx.prompt_for_new_path(
+                                            &app.save_folder(&dir),
+                                            Some(default_name),
+                                        );
                                         cx.spawn(async move |this, cx| {
                                             if let Ok(Ok(Some(dest))) = rx.await {
                                                 let _ = this.update(cx, |app, cx| {
@@ -517,7 +569,7 @@ impl TssDesktopApp {
                     })
                     .unwrap_or_else(|| "Run OCR to see recognized text.".to_string());
 
-                let is_compact = self.controller.layout == LayoutMode::CompactDrawer;
+                let is_compact = self.viewport_width < 920.;
                 let source_pane = div()
                     .id("ocr-source-scroll")
                     .flex_1()
@@ -537,7 +589,7 @@ impl TssDesktopApp {
                     )))
                     .child(if let Some(png) = self.ocr_preview_png.clone() {
                         img(png)
-                            .max_w(px(520.0))
+                            .max_w_full()
                             .max_h(px(620.0))
                             .object_fit(ObjectFit::Contain)
                             .into_any_element()
@@ -568,12 +620,14 @@ impl TssDesktopApp {
                             .id("ocr-copy-text")
                             .px_3()
                             .py_1()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.bg)
                             .text_xs()
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copy_ocr_text.clone(),
@@ -587,6 +641,8 @@ impl TssDesktopApp {
                     .child(recognized_text);
 
                 div()
+                    .id("ocr-workspace")
+                    .overflow_y_scroll()
                     .flex_1()
                     .min_h_0()
                     .p_4()
@@ -596,11 +652,13 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_2()
                                     .child("Languages:")
@@ -613,7 +671,7 @@ impl TssDesktopApp {
                                                 .id(SharedString::from(format!("ocr-lang-{i}")))
                                                 .px_3()
                                                 .py_1()
-                                                .rounded_sm()
+                                                .rounded(px(7.))
                                                 .border_1()
                                                 .border_color(if sel { p.accent } else { p.border })
                                                 .bg(if sel { p.accent } else { p.surface })
@@ -623,6 +681,8 @@ impl TssDesktopApp {
                                                     p.text
                                                 })
                                                 .cursor_pointer()
+                                                .hover(|s| s.opacity(0.8))
+                                                .active(|s| s.opacity(0.62))
                                                 .on_click(cx.listener(move |app, _, _, cx| {
                                                     if !app.ocr_languages.remove(&code_str) {
                                                         app.ocr_languages.insert(code_str.clone());
@@ -630,8 +690,13 @@ impl TssDesktopApp {
                                                     cx.notify();
                                                 }))
                                                 .child(format!(
-                                                    "{code} ({})",
-                                                    if inst { "installed" } else { "missing" }
+                                                    "{}{}",
+                                                    match *code {
+                                                        "sin" => "සිංහල",
+                                                        "tam" => "தமிழ்",
+                                                        _ => "English",
+                                                    },
+                                                    if inst { "" } else { " · Missing" }
                                                 ))
                                         },
                                     )),
@@ -641,11 +706,13 @@ impl TssDesktopApp {
                                     .id("ocr-compact-toggle")
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .border_1()
                                     .border_color(p.border)
                                     .bg(p.surface)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         app.ocr_compact_show_result = !app.ocr_compact_show_result;
                                         cx.notify();
@@ -659,14 +726,14 @@ impl TssDesktopApp {
                     )
                     .child(if is_compact {
                         if self.ocr_compact_show_result {
-                            div().flex_1().min_h_0().flex().child(result_pane)
+                            div().flex_1().min_h(px(160.)).flex().child(result_pane)
                         } else {
-                            div().flex_1().min_h_0().flex().child(source_pane)
+                            div().flex_1().min_h(px(160.)).flex().child(source_pane)
                         }
                     } else {
                         div()
                             .flex_1()
-                            .min_h_0()
+                            .min_h(px(160.))
                             .flex()
                             .flex_row()
                             .gap_4()
@@ -676,12 +743,18 @@ impl TssDesktopApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .child(self.optimize_result_summary.clone().unwrap_or_default())
+                            .child(
+                                div().max_w_full().truncate().child(
+                                    self.optimize_result_summary.clone().unwrap_or_default(),
+                                ),
+                            )
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .gap_2()
                                     .child(
                                         div()
@@ -692,6 +765,8 @@ impl TssDesktopApp {
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(|app, _, _, cx| {
                                                 app.ocr_selected_page =
                                                     app.ocr_selected_page.saturating_sub(1).max(1);
@@ -709,6 +784,8 @@ impl TssDesktopApp {
                                             .border_1()
                                             .border_color(p.border)
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(|app, _, _, cx| {
                                                 let max_p = app
                                                     .ocr_session
@@ -732,6 +809,8 @@ impl TssDesktopApp {
                                             .bg(p.accent)
                                             .text_color(p.accent_text)
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(|app, _, _, cx| {
                                                 app.execute_ocr(cx);
                                                 cx.notify();
@@ -747,6 +826,8 @@ impl TssDesktopApp {
                                             .bg(p.success)
                                             .text_color(p.accent_text)
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(|app, _, _, cx| {
                                                 app.prompt_save_ocr_pdf(cx);
                                             }))

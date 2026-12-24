@@ -1,6 +1,7 @@
 use super::TssDesktopApp;
 use super::context_menu::ContextMenuTarget;
 use crate::theme::Palette;
+use gpui::prelude::FluentBuilder;
 use gpui::{
     ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
@@ -29,13 +30,13 @@ impl TssDesktopApp {
         };
 
         let find_status = if self.reader_find_query.is_empty() {
-            format!("🔍 {} (type to search)", t(lang, TextKey::FindInDocument))
+            format!("{} (type to search)", t(lang, TextKey::FindInDocument))
         } else if let Some(r) = self.reader.as_ref() {
             match r.find(&self.reader_find_query) {
                 FindResult::Matches(m) => {
                     let idx = self.reader_find_index % m.len();
                     format!(
-                        "🔍 '{}' · Match {} of {} (p.{})",
+                        "'{}' · Match {} of {} (p.{})",
                         self.reader_find_query,
                         idx + 1,
                         m.len(),
@@ -44,13 +45,13 @@ impl TssDesktopApp {
                 }
                 FindResult::NoMatches => {
                     format!(
-                        "🔍 '{}' · {}",
+                        "'{}' · {}",
                         self.reader_find_query,
                         t(lang, TextKey::NoMatchesFound)
                     )
                 }
                 FindResult::ImageOnlySuggestOcr => {
-                    format!("🔍 {}", t(lang, TextKey::NoSearchableTextRunOcr))
+                    t(lang, TextKey::NoSearchableTextRunOcr).to_string()
                 }
             }
         } else {
@@ -65,7 +66,11 @@ impl TssDesktopApp {
             .text_color(p.text)
             .child(
                 div()
-                    .h(px(48.0))
+                    .flex_none()
+                    .min_h(px(54.))
+                    .py_2()
+                    .flex_wrap()
+                    .gap_2()
                     .px_4()
                     .flex()
                     .items_center()
@@ -78,10 +83,12 @@ impl TssDesktopApp {
                             .id("reader-back")
                             .px_3()
                             .py_1()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(p.border)
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .active(|s| s.opacity(0.62))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 if let Some(r) = app.reader.take() {
                                     r.close();
@@ -94,25 +101,38 @@ impl TssDesktopApp {
                                 app.controller.screen = AppScreen::Library;
                                 cx.notify();
                             }))
-                            .child(format!("‹ {}", t(lang, TextKey::BackToLibrary))),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(super::art::icon(super::art::Icon::Left, 16., p.text_muted))
+                            .child(t(lang, TextKey::BackToLibrary)),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_3()
-                            .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
+                            .child(
+                                div()
+                                    .max_w(px(190.))
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
                             .child(
                                 div()
                                     .id("reader-find-next")
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .border_1()
                                     .border_color(p.border)
                                     .bg(p.bg)
                                     .text_xs()
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = app.reader.as_mut()
                                             && !app.reader_find_query.is_empty()
@@ -127,12 +147,21 @@ impl TssDesktopApp {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(find_status),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(super::art::icon(
+                                        super::art::Icon::Search,
+                                        16.,
+                                        p.text_muted,
+                                    ))
+                                    .child(div().max_w(px(222.)).truncate().child(find_status)),
                             ),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(
@@ -142,8 +171,10 @@ impl TssDesktopApp {
                                     .py_1()
                                     .border_1()
                                     .border_color(p.border)
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = app.reader.as_mut() {
                                             let z = r.zoom_percent.saturating_sub(25);
@@ -162,8 +193,10 @@ impl TssDesktopApp {
                                     .py_1()
                                     .border_1()
                                     .border_color(p.border)
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = app.reader.as_mut() {
                                             let z = r.zoom_percent.saturating_add(25);
@@ -181,8 +214,10 @@ impl TssDesktopApp {
                                     .py_1()
                                     .border_1()
                                     .border_color(p.border)
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = app.reader.as_mut() {
                                             let prev = r.current_page.saturating_sub(1).max(1);
@@ -191,7 +226,7 @@ impl TssDesktopApp {
                                         app.refresh_reader_preview(cx);
                                         cx.notify();
                                     }))
-                                    .child("‹"),
+                                    .child(super::art::icon(super::art::Icon::Left, 17., p.text)),
                             )
                             .child(div().px_2().py_1().child(format!("{page} / {total}")))
                             .child(
@@ -201,8 +236,10 @@ impl TssDesktopApp {
                                     .py_1()
                                     .border_1()
                                     .border_color(p.border)
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = app.reader.as_mut() {
                                             let next = (r.current_page + 1).min(r.page_count);
@@ -211,17 +248,19 @@ impl TssDesktopApp {
                                         app.refresh_reader_preview(cx);
                                         cx.notify();
                                     }))
-                                    .child("›"),
+                                    .child(super::art::icon(super::art::Icon::Right, 17., p.text)),
                             )
                             .child(
                                 div()
                                     .id("reader-print")
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = app.reader.as_ref()
                                             && let Ok(plan) = r.plan_print(PrintScope::CurrentPage)
@@ -240,10 +279,12 @@ impl TssDesktopApp {
                                     .id("reader-print-all")
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .border_1()
                                     .border_color(p.border)
                                     .cursor_pointer()
+                                    .hover(|s| s.opacity(0.8))
+                                    .active(|s| s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = app.reader.as_ref()
                                             && let Ok(plan) = r.plan_print(PrintScope::AllPages)
@@ -268,13 +309,14 @@ impl TssDesktopApp {
                     .overflow_y_scroll()
                     .p_6()
                     .flex()
-                    .flex_row()
+                    .when(self.viewport_width < 900., |d| d.flex_col())
                     .gap_4()
                     .child(
                         div()
                             .id("reader-page-scroll")
                             .flex_1()
-                            .min_h_0()
+                            .min_w_0()
+                            .min_h(px(220.))
                             .overflow_scroll()
                             .p_4()
                             .rounded_md()
@@ -283,7 +325,7 @@ impl TssDesktopApp {
                             .bg(p.surface)
                             .flex()
                             .items_start()
-                            .justify_center()
+                            .justify_start()
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(|app, event: &MouseDownEvent, _, cx| {
@@ -295,9 +337,17 @@ impl TssDesktopApp {
                                 }),
                             )
                             .child(if let Some(png) = self.reader_preview_png.clone() {
-                                let scaled_w = px(600.0 * (zoom as f32 / 100.0));
+                                let scaled_w = px((self.viewport_width
+                                    - if self.viewport_width < 900. {
+                                        86.
+                                    } else {
+                                        412.
+                                    })
+                                .clamp(160., 780.)
+                                    * (zoom as f32 / 100.0));
                                 img(png)
                                     .w(scaled_w)
+                                    .flex_none()
                                     .object_fit(ObjectFit::Contain)
                                     .into_any_element()
                             } else {
@@ -310,7 +360,12 @@ impl TssDesktopApp {
                     )
                     .child(
                         div()
-                            .w(px(340.0))
+                            .w(px(if self.viewport_width < 900. {
+                                self.viewport_width - 48.
+                            } else {
+                                310.
+                            }))
+                            .flex_none()
                             .p_4()
                             .rounded_md()
                             .border_1()
@@ -335,12 +390,14 @@ impl TssDesktopApp {
                                             .id("reader-copy-text")
                                             .px_3()
                                             .py_1()
-                                            .rounded_sm()
+                                            .rounded(px(7.))
                                             .border_1()
                                             .border_color(p.border)
                                             .bg(p.bg)
                                             .text_xs()
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     copy_text.clone(),
@@ -369,11 +426,13 @@ impl TssDesktopApp {
                                             .bg(p.accent)
                                             .text_color(p.accent_text)
                                             .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .active(|s| s.opacity(0.62))
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 if let Some(r) = app.reader.take() {
                                                     r.close();
                                                 }
-                                                app.optimize_source = Some(ocr_path.clone());
+                                                app.set_optimize_source(Some(ocr_path.clone()));
                                                 app.controller.screen =
                                                     AppScreen::OptimizeWorkspace(OptimizeMode::Ocr);
                                                 cx.notify();

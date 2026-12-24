@@ -117,7 +117,7 @@ impl TssDesktopApp {
             .text_color(p.text)
             .child(
                 div()
-                    .h(px(48.0))
+                    .flex_none().min_h(px(54.)).py_2().flex_wrap().gap_2()
                     .px_4()
                     .flex()
                     .items_center()
@@ -130,10 +130,10 @@ impl TssDesktopApp {
                             .id("phone-back")
                             .px_3()
                             .py_1()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(p.border)
-                            .cursor_pointer()
+                            .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 if let Some(s) = app.phone_session.take() {
                                     s.cancel_and_cleanup();
@@ -141,7 +141,7 @@ impl TssDesktopApp {
                                 app.controller.screen = AppScreen::Library;
                                 cx.notify();
                             }))
-                            .child(format!("‹ {}", t(lang, TextKey::BackToLibrary))),
+                            .flex().items_center().gap_1().child(super::art::icon(super::art::Icon::Left,16.,p.text_muted)).child(t(lang, TextKey::BackToLibrary)),
                     )
                     .child(
                         div()
@@ -153,10 +153,10 @@ impl TssDesktopApp {
                             .id("phone-new-qr")
                             .px_3()
                             .py_1()
-                            .rounded_sm()
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(p.border)
-                            .cursor_pointer()
+                            .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.open_phone_receive_screen(cx);
                                 cx.notify();
@@ -182,7 +182,7 @@ impl TssDesktopApp {
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface)
-                            .flex()
+                            .flex().flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap_3()
@@ -193,10 +193,10 @@ impl TssDesktopApp {
                                     .id("phone-copy-url")
                                     .px_3()
                                     .py_1()
-                                    .rounded_sm()
+                                    .rounded(px(7.))
                                     .border_1()
                                     .border_color(p.border)
-                                    .cursor_pointer()
+                                    .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             url.clone(),
@@ -227,7 +227,7 @@ impl TssDesktopApp {
                     )
                     .child(
                         div()
-                            .flex()
+                            .flex().flex_wrap()
                             .gap_2()
                             .child(
                                 div()
@@ -237,7 +237,7 @@ impl TssDesktopApp {
                                     .rounded_md()
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
-                                    .cursor_pointer()
+                                    .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(s) = app.phone_session.take() {
                                             s.cancel_and_cleanup();
@@ -255,9 +255,9 @@ impl TssDesktopApp {
                                     .bg(p.surface)
                                     .border_1()
                                     .border_color(p.border)
-                                    .cursor_pointer()
+                                    .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.open_organize_single(OrganizeMode::Split, &staged);
+                                        app.open_organize_single(OrganizeMode::Split, &staged, cx);
                                         cx.notify();
                                     }))
                                     .child(t(lang, TextKey::PhoneOpenInOrganize))
@@ -270,7 +270,7 @@ impl TssDesktopApp {
                                     .rounded_md()
                                     .bg(p.success)
                                     .text_color(p.accent_text)
-                                    .cursor_pointer()
+                                    .cursor_pointer().hover(|s|s.opacity(0.8)).active(|s|s.opacity(0.62))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         if app.is_busy {
                                             return;
@@ -282,7 +282,7 @@ impl TssDesktopApp {
                                             .unwrap_or_else(|| PathBuf::from("."));
                                         let staged_clone = staged.clone();
                                         let rx =
-                                            cx.prompt_for_new_path(&dir, Some("phone-received.pdf"));
+                                            cx.prompt_for_new_path(&app.save_folder(&dir), Some("phone-received.pdf"));
                                         cx.spawn(async move |this, cx| {
                                             if let Ok(Ok(Some(dest))) = rx.await {
                                                 let setup = this.update(cx, |app, cx| {
