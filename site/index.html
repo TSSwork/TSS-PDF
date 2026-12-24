@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TSS PDF v1.0 — Offline Desktop PDF Workspace</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.6; color: #1b1f23; }
+    h1, h2 { line-height: 1.25; }
+    .lang-banner { font-size: 1.05rem; color: #444; margin-bottom: 1.5rem; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
+    .card { border: 1px solid #d0d7de; border-radius: 8px; padding: 1rem; }
+    .btn { display: inline-block; background: #0969da; color: #fff; text-decoration: none; padding: 0.5rem 0.9rem; border-radius: 6px; font-weight: 600; margin-top: 0.5rem; }
+    code { background: #f6f8fa; padding: 0.15rem 0.35rem; border-radius: 4px; }
+    footer { margin-top: 2.5rem; font-size: 0.9rem; color: #57606a; border-top: 1px solid #d0d7de; padding-top: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>TSS PDF v1.0</h1>
+  <p class="lang-banner">English &middot; සිංහල &middot; தமிழ் — Offline desktop PDF workspace for sensitive office records.</p>
+  <p>
+    Find circulars in your local Document Library, verify files offline with ClamAV Document Checks, read and print,
+    run offline OCR in Sinhala, Tamil, and English, organize pages, convert Office and image files, and receive PDFs
+    over a trusted local network — all with an ordinary desktop account and zero cloud uploads.
+  </p>
+
+  <h2>Complete Offline Installation Kits (v1.0.0)</h2>
+  <p>Each download is a single complete offline kit containing the app, required engines, dated ClamAV definitions, and English, Sinhala, and Tamil OCR data.</p>
+
+  <div class="cards">
+    <div class="card">
+      <h3>Linux (x64)</h3>
+      <p>AppImage for supported x64 Linux desktops (tested on Fedora).</p>
+      <a class="btn" href="https://github.com/TSSwork/TSS-PDF/releases/download/v1.0.0/TSS-PDF-1.0.0-linux-x86_64.AppImage">Download Linux x64 AppImage</a>
+    </div>
+    <div class="card">
+      <h3>macOS (Apple Silicon)</h3>
+      <p>Signed and notarized DMG for Apple Silicon Macs (M1+).</p>
+      <a class="btn" href="https://github.com/TSSwork/TSS-PDF/releases/download/v1.0.0/TSS-PDF-1.0.0-macos-arm64.dmg">Download macOS arm64 DMG</a>
+    </div>
+    <div class="card">
+      <h3>Windows (x64)</h3>
+      <p>Per-user EXE installer for Windows 10+ (ordinary desktop account).</p>
+      <a class="btn" href="https://github.com/TSSwork/TSS-PDF/releases/download/v1.0.0/TSS-PDF-1.0.0-windows-x64-setup.exe">Download Windows x64 EXE</a>
+    </div>
+  </div>
+
+  <h2>Verify Downloads &amp; Update Offline</h2>
+  <ol>
+    <li>Download the kit and <a href="https://github.com/TSSwork/TSS-PDF/releases/download/v1.0.0/SHA256SUMS.txt">SHA256SUMS.txt</a> from the <a href="https://github.com/TSSwork/TSS-PDF/releases/tag/v1.0.0">v1.0.0 GitHub Release</a>.</li>
+    <li>Verify the publisher signature and check the SHA-256 checksum before transferring via approved USB media.</li>
+    <li>On the offline desktop, quit TSS PDF, recheck the checksum, and replace the AppImage / <code>.app</code> or run the Windows installer. Your Library catalog, tags, preferences, ClamAV definitions, and OCR packs are preserved.</li>
+    <li>Update ClamAV definitions independently from USB via <strong>Settings &rarr; Document Checks &rarr; Import definition update</strong>.</li>
+  </ol>
+
+  <footer>
+    <p>Starting or using TSS PDF never requires visiting this website or connecting to the internet. MIT License.</p>
+  </footer>
+</body>
+</html>
