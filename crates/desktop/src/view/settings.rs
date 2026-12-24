@@ -410,11 +410,26 @@ impl TssDesktopApp {
                                     app.controller.discovery_options.enabled_formats =
                                         app.controller.settings.discovered_formats.clone();
                                     app.save_settings();
-                                    cx.notify();
+                                    app.rescan_all_locations_async(cx);
                                 }))
                                 .child(fmt.display_name())
                         }),
-                    ));
+                    ))
+                    .child(
+                        div()
+                            .id("disc-fmt-enable-all")
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(p.accent)
+                            .bg(p.surface)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.enable_all_discovered_formats(cx);
+                            }))
+                            .child("Enable all Office, JPG & HTML types and rescan Library"),
+                    );
             }
             SettingsCategory::DocumentChecks => {
                 let ready = self.cached_engines.clamav_ready;

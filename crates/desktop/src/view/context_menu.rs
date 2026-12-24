@@ -7,7 +7,7 @@ use gpui::{
 };
 use std::path::PathBuf;
 use tss_i18n::{TextKey, t};
-use tss_ui::{AppScreen, ConvertRoute, OptimizeMode, OrganizeMode};
+use tss_ui::{AppScreen, OptimizeMode, OrganizeMode};
 use tss_workflows::reader::PrintScope;
 
 #[derive(Debug, Clone)]
@@ -198,15 +198,19 @@ impl TssDesktopApp {
                     ))
                     .child(menu_item(
                         "ctx-convert",
-                        t(lang, TextKey::ConvertFromPdf).to_string(),
+                        if p_convert
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                        {
+                            t(lang, TextKey::ConvertFromPdf).to_string()
+                        } else {
+                            t(lang, TextKey::ConvertToPdf).to_string()
+                        },
                         p,
                         cx.listener(move |app, _, _, cx| {
                             app.context_menu = None;
-                            app.convert_inputs = vec![p_convert.clone()];
-                            app.convert_result_summary = None;
-                            app.convert_prepared_file = None;
-                            app.controller.screen =
-                                AppScreen::ConvertWorkspace(ConvertRoute::PdfToWord);
+                            app.open_convert_for_path(&p_convert);
                             cx.notify();
                         }),
                     ))

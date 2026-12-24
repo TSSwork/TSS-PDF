@@ -290,6 +290,90 @@ impl TssDesktopApp {
         self.controller.documents = self.catalog.list_documents().unwrap_or_default();
     }
 
+    pub(crate) fn open_convert_for_path(&mut self, path: &Path) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let route = match ext.as_str() {
+            "xls" | "xlsx" => ConvertRoute::ExcelToPdf,
+            "doc" | "docx" => ConvertRoute::WordToPdf,
+            "ppt" | "pptx" => ConvertRoute::PowerPointToPdf,
+            "jpg" | "jpeg" => ConvertRoute::JpgToPdf,
+            "htm" | "html" => ConvertRoute::HtmlToPdf,
+            _ => ConvertRoute::PdfToWord,
+        };
+        self.convert_inputs = vec![path.to_path_buf()];
+        self.convert_result_summary = None;
+        self.convert_prepared_file = None;
+        self.controller.screen = AppScreen::ConvertWorkspace(route);
+    }
+
+    pub(crate) fn enable_all_discovered_formats(&mut self, cx: &mut Context<Self>) {
+        let all = [
+            DocumentFormat::Pdf,
+            DocumentFormat::WordDoc,
+            DocumentFormat::WordDocx,
+            DocumentFormat::ExcelXls,
+            DocumentFormat::ExcelXlsx,
+            DocumentFormat::PowerPointPpt,
+            DocumentFormat::PowerPointPptx,
+            DocumentFormat::Jpeg,
+            DocumentFormat::Html,
+        ];
+        for fmt in all {
+            self.controller.settings.discovered_formats.insert(fmt);
+        }
+        self.controller.discovery_options.enabled_formats =
+            self.controller.settings.discovered_formats.clone();
+        self.save_settings();
+        self.rescan_all_locations_async(cx);
+    }
+
+    pub(crate) fn rescan_all_locations_async(&mut self, cx: &mut Context<Self>) {
+        let roots: Vec<PathBuf> = self.sources.iter().map(|s| s.root_path.clone()).collect();
+        if roots.is_empty() {
+            cx.notify();
+            return;
+        }
+        let db_path = self.data_dir.join("catalog.sqlite");
+        let opts = self.controller.discovery_options.clone();
+        let bg = cx.background_executor().clone();
+        self.status_message = Some(format!(
+            "⏳ Rescanning {} library location(s) for updated file types...",
+            roots.len()
+        ));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let total_added = bg
+                .spawn(async move {
+                    let mut cat = match Catalog::open(&db_path) {
+                        Ok(c) => c,
+                        Err(_) => return 0usize,
+                    };
+                    let mut count = 0usize;
+                    for root in &roots {
+                        if let Ok(found) = cat.refresh_location(root, &opts) {
+                            count += found.discovered;
+                        }
+                    }
+                    count
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.reload_catalog_state();
+                app.status_message = Some(format!(
+                    "Library updated — {total_added} matching document(s) indexed."
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn active_or_first_checked_file(&self) -> Option<PathBuf> {
         if let Some(first) = self.controller.library.checked_files.first() {
             Some(first.clone())
@@ -1335,6 +1419,39 @@ impl TssDesktopApp {
                     .border_t_1()
                     .border_color(p.border)
                     .pt_2()
+                    .child({
+                        let only_pdf = self.controller.settings.discovered_formats.len() <= 1;
+                        div()
+                            .id("toggle-office-images-btn")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(if only_pdf { p.surface } else { p.surface_hover })
+                            .border_1()
+                            .border_color(if only_pdf { p.accent } else { p.border })
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if only_pdf {
+                                    app.enable_all_discovered_formats(cx);
+                                } else {
+                                    app.controller.settings.discovered_formats.clear();
+                                    app.controller
+                                        .settings
+                                        .discovered_formats
+                                        .insert(DocumentFormat::Pdf);
+                                    app.controller.discovery_options.enabled_formats =
+                                        app.controller.settings.discovered_formats.clone();
+                                    app.save_settings();
+                                    app.rescan_all_locations_async(cx);
+                                }
+                            }))
+                            .child(if only_pdf {
+                                "+ Show Office, JPG & HTML"
+                            } else {
+                                "✓ Office, JPG & HTML shown"
+                            })
+                    })
                     .child(
                         div()
                             .id("add-location-btn")
@@ -1971,6 +2088,42 @@ impl TssDesktopApp {
                             .text_xs()
                             .text_color(p.text_muted)
                             .child("Available tools"),
+                    )
+                    .child(
+                        div()
+                            .id("details-convert")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if doc.format == DocumentFormat::Pdf {
+                                p.border
+                            } else {
+                                p.accent
+                            })
+                            .bg(if doc.format == DocumentFormat::Pdf {
+                                p.bg
+                            } else {
+                                p.accent
+                            })
+                            .text_color(if doc.format == DocumentFormat::Pdf {
+                                p.text
+                            } else {
+                                p.accent_text
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener({
+                                let conv_path = doc.path.clone();
+                                move |app, _, _, cx| {
+                                    app.open_convert_for_path(&conv_path);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(if doc.format == DocumentFormat::Pdf {
+                                t(lang, TextKey::ConvertFromPdf)
+                            } else {
+                                t(lang, TextKey::ConvertToPdf)
+                            }),
                     )
                     .child(
                         div()
