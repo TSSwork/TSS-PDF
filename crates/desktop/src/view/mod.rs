@@ -76,6 +76,8 @@ pub struct TssDesktopApp {
     pub(crate) sort_ascending: bool,
     pub(crate) view_mode: LibraryViewMode,
     pub(crate) is_busy: bool,
+    pub(crate) busy_filename: Option<String>,
+    pub(crate) active_check_id: u64,
     pub(crate) cached_engines: CachedEngineStatus,
     pub(crate) status_message: Option<String>,
     pub(crate) pending_confirmation: Option<(PathBuf, String, ActionKind)>,
@@ -159,6 +161,8 @@ impl TssDesktopApp {
             sort_ascending: true,
             view_mode,
             is_busy: false,
+            busy_filename: None,
+            active_check_id: 0,
             cached_engines: CachedEngineStatus::default(),
             status_message: None,
             pending_confirmation: None,
@@ -760,6 +764,13 @@ impl TssDesktopApp {
         .detach();
     }
 
+    pub(crate) fn cancel_active_check(&mut self) {
+        self.active_check_id = self.active_check_id.wrapping_add(1);
+        self.is_busy = false;
+        self.busy_filename = None;
+        self.status_message = Some("Document check cancelled.".to_string());
+    }
+
     pub(crate) fn open_in_reader(
         &mut self,
         path: &Path,
@@ -769,8 +780,12 @@ impl TssDesktopApp {
         if self.is_busy {
             return;
         }
+        self.active_check_id = self.active_check_id.wrapping_add(1);
+        let check_id = self.active_check_id;
+        let fname = file_label(path);
         self.is_busy = true;
-        self.status_message = Some(format!("⏳ Checking {} with ClamAV...", file_label(path)));
+        self.busy_filename = Some(fname.clone());
+        self.status_message = Some(format!("⏳ Checking {fname} with ClamAV..."));
         cx.notify();
 
         let path_owned = path.to_path_buf();
@@ -799,7 +814,15 @@ impl TssDesktopApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.active_check_id != check_id {
+                    // User cancelled while ClamAV was running; discard this opening.
+                    if let Ok(session) = result {
+                        session.close();
+                    }
+                    return;
+                }
                 app.is_busy = false;
+                app.busy_filename = None;
                 match result {
                     Ok(session) => {
                         app.pending_confirmation = None;
@@ -1595,6 +1618,44 @@ impl TssDesktopApp {
             )
         });
 
+        let checking_banner = self.is_busy.then(|| {
+            let label = match &self.busy_filename {
+                Some(name) => format!(
+                    "⏳ {} · {} (ClamAV offline scan)...",
+                    t(lang, TextKey::CheckChecking),
+                    name
+                ),
+                None => self
+                    .status_message
+                    .clone()
+                    .unwrap_or_else(|| format!("⏳ {}...", t(lang, TextKey::CheckChecking))),
+            };
+            div()
+                .px_4()
+                .py_2()
+                .flex()
+                .items_center()
+                .justify_between()
+                .bg(p.accent)
+                .text_color(p.accent_text)
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(label))
+                .child(
+                    div()
+                        .id("cancel-checking-banner")
+                        .px_3()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(p.accent_text)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.cancel_active_check();
+                            cx.notify();
+                        }))
+                        .child(t(lang, TextKey::Cancel)),
+                )
+        });
+
         let center_pane = div()
             .flex_1()
             .min_h_0()
@@ -1603,6 +1664,7 @@ impl TssDesktopApp {
             .flex_col()
             .bg(p.bg)
             .child(center_header)
+            .children(checking_banner)
             .children(filter_bar)
             .child(file_area);
 
@@ -1681,17 +1743,21 @@ impl TssDesktopApp {
                             .px_3()
                             .py_2()
                             .rounded_md()
-                            .bg(p.accent)
+                            .bg(if self.is_busy { p.warning } else { p.accent })
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.open_in_reader(&open_path, None, cx);
                             }))
-                            .child(format!(
-                                "{} / {}",
-                                t(lang, TextKey::Preview),
-                                t(lang, TextKey::Open)
-                            )),
+                            .child(if self.is_busy {
+                                format!("⏳ {}...", t(lang, TextKey::CheckChecking))
+                            } else {
+                                format!(
+                                    "{} / {}",
+                                    t(lang, TextKey::Preview),
+                                    t(lang, TextKey::Open)
+                                )
+                            }),
                     )
                     .child(
                         div()
