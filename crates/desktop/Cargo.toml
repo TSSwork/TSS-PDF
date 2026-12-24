@@ -8,6 +8,11 @@ license.workspace = true
 name = "tss-pdf-desktop"
 path = "src/main.rs"
 
+[features]
+default = ["wayland"]
+wayland = ["gpui_platform/wayland"]
+x11 = ["gpui_platform/x11"]
+
 [dependencies]
 tss-core.workspace = true
 tss-i18n.workspace = true
