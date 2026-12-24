@@ -10,5 +10,4 @@ lopdf.workspace = true
 serde.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
 zip.workspace = true

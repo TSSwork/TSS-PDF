@@ -5341,7 +5341,6 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror 2.0.24",
- "uuid",
  "zip",
 ]
 

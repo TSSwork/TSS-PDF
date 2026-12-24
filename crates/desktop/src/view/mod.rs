@@ -431,10 +431,7 @@ impl TssDesktopApp {
                     return false;
                 }
                 let q = self.search_query.trim().to_lowercase();
-                if !q.is_empty() && !doc.name.to_lowercase().contains(&q) {
-                    return false;
-                }
-                true
+                q.is_empty() || doc.name.to_lowercase().contains(&q)
             })
             .cloned()
             .collect();
