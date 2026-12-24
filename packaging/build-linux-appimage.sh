@@ -10,7 +10,12 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APPDIR="$DIST_DIR/TSS-PDF.AppDir"
 
-cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p tss-pdf -p tss-desktop
+if [[ -n "${TSS_DESKTOP_FEATURES:-}" ]]; then
+  cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p tss-pdf
+  cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p tss-desktop --features "$TSS_DESKTOP_FEATURES"
+else
+  cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p tss-pdf -p tss-desktop
+fi
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/tss-pdf/clamav" "$APPDIR/usr/share/tss-pdf/tessdata"
@@ -44,7 +49,7 @@ cat > "$APPDIR/tss-pdf.desktop" <<'EOF'
 Type=Application
 Name=TSS PDF
 Comment=Offline desktop PDF workspace (English, Sinhala, Tamil)
-Exec=tss-pdf
+Exec=tss-pdf-desktop
 Categories=Office;Utility;
 EOF
 
@@ -53,5 +58,7 @@ if command -v appimagetool >/dev/null 2>&1; then
   ARCH=x86_64 appimagetool "$APPDIR" "$OUT_FILE"
   echo "Built AppImage: $OUT_FILE"
 else
-  echo "Prepared AppDir at $APPDIR (install appimagetool to assemble $OUT_FILE)"
+  TAR_FILE="$DIST_DIR/TSS-PDF-${VERSION}-linux-x86_64.tar.gz"
+  tar -C "$DIST_DIR" -czf "$TAR_FILE" TSS-PDF.AppDir
+  echo "Prepared AppDir at $APPDIR and archive $TAR_FILE (install appimagetool to assemble $OUT_FILE)"
 fi

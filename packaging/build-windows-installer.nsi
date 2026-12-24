@@ -2,7 +2,9 @@
 ; Preserves per-user AppData (catalog, preferences, tags, definitions, OCR packs) on upgrade.
 
 !define APP_NAME "TSS PDF"
-!define APP_VERSION "1.0.0"
+!ifndef APP_VERSION
+  !define APP_VERSION "1.0.0"
+!endif
 !define INSTALL_DIR "$LOCALAPPDATA\TSS-PDF"
 
 Name "${APP_NAME} ${APP_VERSION}"
@@ -23,6 +25,7 @@ SectionEnd
 Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$INSTDIR\tss-pdf.exe"
+  Delete "$INSTDIR\tss-pdf-desktop.exe"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd

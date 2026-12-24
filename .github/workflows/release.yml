@@ -40,12 +40,16 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev libvulkan-dev libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build Linux offline kit
-        run: ./packaging/build-linux-appimage.sh "${GITHUB_REF_NAME#v}"
+      - name: Build Linux offline kit (Wayland + X11)
+        env:
+          TSS_DESKTOP_FEATURES: wayland,x11
+        run: bash packaging/build-linux-appimage.sh "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-linux
-          path: dist/
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
 
   package-macos:
     name: Package macOS Apple Silicon DMG
@@ -61,11 +65,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build macOS offline kit
-        run: ./packaging/build-macos-dmg.sh "${GITHUB_REF_NAME#v}"
+        run: bash packaging/build-macos-dmg.sh "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-macos
-          path: dist/
+          path: dist/*.dmg
 
   package-windows:
     name: Package Windows x64 EXE
@@ -86,15 +90,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           if (Get-Command makensis -ErrorAction SilentlyContinue) {
-            makensis packaging/build-windows-installer.nsi
+            makensis "/DAPP_VERSION=$ver" packaging/build-windows-installer.nsi
           } else {
-            Copy-Item target/release/tss-pdf.exe "dist/TSS-PDF-$($env:GITHUB_REF_NAME.TrimStart('v'))-windows-x64.exe"
+            Copy-Item target/release/tss-pdf-desktop.exe "dist/TSS-PDF-$ver-windows-x64.exe"
           }
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows
-          path: dist/
+          path: dist/*.exe
 
   draft-release:
     name: Publish draft GitHub Release
@@ -109,7 +114,7 @@ jobs:
           path: dist-all
           merge-multiple: true
       - name: Generate SHA256 inventory
-        run: ./packaging/generate-inventory.sh "${GITHUB_REF_NAME#v}" dist-all
+        run: bash packaging/generate-inventory.sh "${GITHUB_REF_NAME#v}" dist-all
       - name: Create draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
