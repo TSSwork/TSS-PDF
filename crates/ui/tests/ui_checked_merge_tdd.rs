@@ -75,7 +75,8 @@ fn tdd_5_ui_checked_merge_and_tools_launcher_restore_library_context() {
 
     // Refresh Library and find the newly saved copy.
     ui.refresh_location(&mut catalog, &docs_dir).unwrap();
-    assert!(ui.documents.iter().any(|d| d.path == saved_copy));
+    let saved_copy_canon = fs::canonicalize(&saved_copy).unwrap();
+    assert!(ui.documents.iter().any(|d| d.path == saved_copy_canon));
 
     let info = engine.validate_pdf(&saved_copy).unwrap();
     assert_eq!(info.page_count, 3);
@@ -90,5 +91,6 @@ fn tdd_5_ui_checked_merge_and_tools_launcher_restore_library_context() {
     ui.save_prepared_merge(&saved_copy_2).unwrap();
     ui.back_to_library();
     ui.refresh_location(&mut catalog, &docs_dir).unwrap();
-    assert!(ui.documents.iter().any(|d| d.path == saved_copy_2));
+    let saved_copy_2_canon = fs::canonicalize(&saved_copy_2).unwrap();
+    assert!(ui.documents.iter().any(|d| d.path == saved_copy_2_canon));
 }

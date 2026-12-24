@@ -957,7 +957,6 @@ dependencies = [
  "chrono",
  "serde",
  "sha2",
- "tempfile",
  "thiserror",
  "uuid",
 ]
@@ -971,7 +970,6 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror",
- "tss-core",
  "uuid",
  "zip",
 ]

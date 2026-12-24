@@ -402,7 +402,12 @@ fn catalog_pins_overlap_and_tags_preserved_without_duplicates() {
     assert!(!s2.is_pin);
     let sources = catalog.list_sources().unwrap();
     assert_eq!(sources.len(), 2);
-    assert!(sources.iter().any(|s| s.root_path == reports && s.is_pin));
+    let reports_canon = fs::canonicalize(&reports).unwrap();
+    assert!(
+        sources
+            .iter()
+            .any(|s| s.root_path == reports_canon && s.is_pin)
+    );
 
     let docs = catalog.list_documents().unwrap();
     assert_eq!(docs.len(), 1);

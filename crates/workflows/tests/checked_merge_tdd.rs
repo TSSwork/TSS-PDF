@@ -362,5 +362,6 @@ fn tdd_4_save_cancel_write_failure_and_reject_overwrite_input() {
         .unwrap();
     let docs = catalog.list_documents().unwrap();
     assert_eq!(docs.len(), 3);
-    assert!(docs.iter().any(|d| d.path == good_dest));
+    let good_dest_canon = fs::canonicalize(&good_dest).unwrap();
+    assert!(docs.iter().any(|d| d.path == good_dest_canon));
 }

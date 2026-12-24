@@ -140,10 +140,16 @@ impl AppController {
     }
 
     pub fn toggle_check(&mut self, path: &Path) {
-        if let Some(pos) = self.library.checked_files.iter().position(|p| p == path) {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(pos) = self
+            .library
+            .checked_files
+            .iter()
+            .position(|p| p == &canonical)
+        {
             self.library.checked_files.remove(pos);
         } else {
-            self.library.checked_files.push(path.to_path_buf());
+            self.library.checked_files.push(canonical);
         }
     }
 
