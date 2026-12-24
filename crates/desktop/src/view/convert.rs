@@ -323,6 +323,12 @@ impl TssDesktopApp {
                         cx.spawn(async move |this, cx| {
                             if let Ok(Ok(Some(paths))) = rx.await {
                                 let _ = this.update(cx, |app, cx| {
+                                    if let Some(first) = paths.first()
+                                        && let Some(auto_route) = route_for_non_pdf_input(first)
+                                    {
+                                        app.controller.screen =
+                                            AppScreen::ConvertWorkspace(auto_route);
+                                    }
                                     app.convert_inputs = paths;
                                     app.convert_result_summary = None;
                                     app.convert_prepared_file = None;
@@ -478,11 +484,7 @@ impl TssDesktopApp {
                                     .and_then(|f| f.parent())
                                     .map(Path::to_path_buf)
                                     .unwrap_or_else(|| PathBuf::from("."));
-                                let default_name = prepared
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("converted.pdf")
-                                    .to_string();
+                                let default_name = suggested_output_filename(&inputs, route);
                                 let prep_clone = prepared.clone();
                                 let inputs_clone = inputs.clone();
                                 let rx = cx.prompt_for_new_path(&dir, Some(&default_name));
@@ -549,5 +551,42 @@ impl TssDesktopApp {
                     .child(route_sidebar)
                     .child(main_pane),
             )
+    }
+}
+
+fn route_for_non_pdf_input(path: &Path) -> Option<ConvertRoute> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "doc" | "docx" => Some(ConvertRoute::WordToPdf),
+        "xls" | "xlsx" => Some(ConvertRoute::ExcelToPdf),
+        "ppt" | "pptx" => Some(ConvertRoute::PowerPointToPdf),
+        "jpg" | "jpeg" => Some(ConvertRoute::JpgToPdf),
+        "htm" | "html" => Some(ConvertRoute::HtmlToPdf),
+        _ => None,
+    }
+}
+
+fn suggested_output_filename(inputs: &[PathBuf], route: ConvertRoute) -> String {
+    let stem = inputs
+        .first()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("converted");
+    match route {
+        ConvertRoute::JpgToPdf
+        | ConvertRoute::WordToPdf
+        | ConvertRoute::ExcelToPdf
+        | ConvertRoute::PowerPointToPdf
+        | ConvertRoute::HtmlToPdf => format!("{stem}.pdf"),
+        ConvertRoute::PdfToJpg => format!("{stem}.jpg"),
+        ConvertRoute::PdfToWord => format!("{stem}.docx"),
+        ConvertRoute::PdfToExcel => format!("{stem}.xlsx"),
+        ConvertRoute::PdfToPowerPoint => format!("{stem}.pptx"),
+        ConvertRoute::PdfToPdfA => format!("{stem}-pdfa.pdf"),
     }
 }

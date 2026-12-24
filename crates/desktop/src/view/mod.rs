@@ -1563,11 +1563,15 @@ impl TssDesktopApp {
                     .bg(p.surface)
                     .cursor_pointer()
                     .on_click(cx.listener(|app, _, _, cx| {
-                        app.convert_inputs =
-                            app.active_or_first_checked_file().into_iter().collect();
-                        app.convert_result_summary = None;
-                        app.controller.screen =
-                            AppScreen::ConvertWorkspace(ConvertRoute::ExcelToPdf);
+                        if let Some(path) = app.active_or_first_checked_file() {
+                            app.open_convert_for_path(&path);
+                        } else {
+                            app.convert_inputs.clear();
+                            app.convert_result_summary = None;
+                            app.convert_prepared_file = None;
+                            app.controller.screen =
+                                AppScreen::ConvertWorkspace(ConvertRoute::WordToPdf);
+                        }
                         cx.notify();
                     }))
                     .child(t(lang, TextKey::ConvertToPdf)),
