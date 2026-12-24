@@ -10,6 +10,7 @@ members = [
     "crates/workflows",
     "crates/ui",
     "crates/app",
+    "crates/desktop",
 ]
 
 [workspace.package]

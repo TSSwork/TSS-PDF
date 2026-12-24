@@ -9,11 +9,12 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/TSS PDF.app"
 
-cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p tss-pdf
+cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p tss-pdf -p tss-desktop
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/clamav" "$APP_BUNDLE/Contents/Resources/tessdata"
 cp "$ROOT_DIR/target/release/tss-pdf" "$APP_BUNDLE/Contents/MacOS/tss-pdf"
+cp "$ROOT_DIR/target/release/tss-pdf-desktop" "$APP_BUNDLE/Contents/MacOS/tss-pdf-desktop"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,7 +25,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key><string>org.tsswork.tss-pdf</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleExecutable</key><string>tss-pdf</string>
+  <key>CFBundleExecutable</key><string>tss-pdf-desktop</string>
   <key>CFBundlePackageType</key><string>APPL</string>
 </dict>
 </plist>

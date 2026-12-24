@@ -13,10 +13,11 @@ RequestExecutionLevel user
 Section "Install"
   SetOutPath "$INSTDIR"
   File "..\target\release\tss-pdf.exe"
+  File "..\target\release\tss-pdf-desktop.exe"
   CreateDirectory "$INSTDIR\clamav"
   CreateDirectory "$INSTDIR\tessdata"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\tss-pdf.exe"
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\tss-pdf-desktop.exe"
 SectionEnd
 
 Section "Uninstall"

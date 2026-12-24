@@ -1,0 +1,23 @@
+[package]
+name = "tss-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tss-pdf-desktop"
+path = "src/main.rs"
+
+[dependencies]
+tss-core.workspace = true
+tss-i18n.workspace = true
+tss-settings.workspace = true
+tss-catalog.workspace = true
+tss-checks.workspace = true
+tss-engines.workspace = true
+tss-workflows.workspace = true
+tss-ui.workspace = true
+
+directories = "6"
+gpui = { package = "gpui-pre", version = "=0.3.10" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10" }
